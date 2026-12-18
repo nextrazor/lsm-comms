@@ -8,8 +8,9 @@ import {
   shareWhiteboardToChatSchema,
   updateWhiteboardSchema,
   type WhiteboardEditPolicy,
+  type WhiteboardListScope,
 } from "@lsm/shared";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { db } from "../db/index.js";
 import {
@@ -19,7 +20,8 @@ import {
   meetingParticipants,
   meetingWhiteboards,
   messages,
-  whiteboardFiles,
+  whiteboardFolderItems,
+  whiteboardFolders,
   whiteboardShares,
   whiteboards,
 } from "../db/schema.js";
@@ -37,8 +39,6 @@ import { emitMeetingUpdatedByConversation } from "../services/meeting-artifacts-
 import { buildMeetingSummary, emitToRooms } from "../services/meeting-ops.js";
 import { markSenderReadAndNotifyNewMessage } from "../services/message-events.js";
 import { hydrateMessages } from "../services/message-hydration.js";
-import { emitMeetingUpdatedForParticipants } from "../services/recording-control.js";
-import { deleteObjectFromS3 } from "../services/s3.js";
 import { postSystemMessage } from "../services/system-message.js";
 import { resolveWhiteboardAccess, type WhiteboardRow } from "../services/whiteboard-access.js";
 import {
@@ -53,6 +53,8 @@ import {
   getLiveWhiteboardSnapshot,
   refreshCollaboratorEditRights,
 } from "../services/whiteboard-state.js";
+import { countTrashedWhiteboardsForUser } from "../services/whiteboard-trash.js";
+import { notifyLinkedMeetingsOfBoardChange } from "./whiteboard-trash.js";
 
 const generateBoardSlug = () => `wb-${randomBytes(5).toString("hex")}`;
 const generateInviteSlug = () => {
@@ -71,37 +73,72 @@ function canCollabEditAfterPolicyChange(
   return policy === "all_participants";
 }
 
-async function loadBoardOrThrow(rawId: string): Promise<WhiteboardRow> {
+async function loadBoardOrThrow(
+  rawId: string,
+  opts?: { allowTrashed?: boolean },
+): Promise<WhiteboardRow> {
   const id = assertUuid(rawId, 404, "Доска не найдена");
   const [board] = await db.select().from(whiteboards).where(eq(whiteboards.id, id)).limit(1);
   if (!board) throw new HttpError(404, "Доска не найдена");
+  if (!opts?.allowTrashed && board.deletedAt) {
+    throw new HttpError(404, "Доска находится в корзине");
+  }
   return board;
 }
 
 export async function registerWhiteboardRoutes(app: FastifyInstance): Promise<void> {
-  app.get<{ Querystring: { scope?: string; q?: string } }>(
+  app.get<{ Querystring: { scope?: string; folderId?: string; q?: string } }>(
     "/api/v1/whiteboards",
     async (request) => {
       const auth = await requireAnyAuth(request);
       if (auth.kind !== "user") {
         throw new HttpError(403, "Список досок доступен авторизованным пользователям");
       }
-      const scope =
-        request.query.scope === "standalone" || request.query.scope === "meeting"
-          ? request.query.scope
+      const rawScope = request.query.scope;
+      const scope: WhiteboardListScope =
+        rawScope === "standalone" || rawScope === "meeting" || rawScope === "trash"
+          ? rawScope
           : "all";
-      return {
-        whiteboards: await listAccessibleWhiteboardsForUser(auth, {
+      const rawFolderId = request.query.folderId?.trim();
+      const folderId =
+        rawFolderId === "unfiled"
+          ? "unfiled"
+          : rawFolderId
+            ? assertUuid(rawFolderId, 400, "Некорректный идентификатор папки")
+            : undefined;
+      const [list, trashCount] = await Promise.all([
+        listAccessibleWhiteboardsForUser(auth, {
           scope,
+          folderId,
           q: request.query.q,
         }),
-      };
+        countTrashedWhiteboardsForUser(auth),
+      ]);
+      return { whiteboards: list, trashCount };
     },
   );
 
   app.post("/api/v1/whiteboards", async (request, reply) => {
     const auth = await requireEmployee(request);
     const data = parseBody(createWhiteboardSchema, request.body ?? {});
+    let targetFolder: {
+      id: string;
+      name: string;
+      color: "sky" | "emerald" | "amber" | "violet" | "rose" | "slate";
+    } | null = null;
+    if (data.folderId) {
+      const [folderRow] = await db
+        .select({
+          id: whiteboardFolders.id,
+          name: whiteboardFolders.name,
+          color: whiteboardFolders.color,
+        })
+        .from(whiteboardFolders)
+        .where(and(eq(whiteboardFolders.id, data.folderId), eq(whiteboardFolders.userId, auth.sub)))
+        .limit(1);
+      if (!folderRow) throw new HttpError(404, "Папка не найдена");
+      targetFolder = folderRow;
+    }
     const templateElements = createWhiteboardTemplateElements(data.templateId ?? "blank");
     const [created] = await db
       .insert(whiteboards)
@@ -121,12 +158,27 @@ export async function registerWhiteboardRoutes(app: FastifyInstance): Promise<vo
         lastEditedAt: new Date(),
       })
       .returning();
+    if (targetFolder && created) {
+      await db
+        .insert(whiteboardFolderItems)
+        .values({
+          userId: auth.sub,
+          whiteboardId: created.id,
+          folderId: targetFolder.id,
+        })
+        .onConflictDoNothing();
+    }
     const detail = await buildWhiteboardDetailDto(created!, {
       canView: true,
       canEdit: true,
       canModerate: true,
       canDelete: true,
     });
+    if (targetFolder) {
+      detail.folderId = targetFolder.id;
+      detail.folderName = targetFolder.name;
+      detail.folderColor = targetFolder.color;
+    }
     return reply.code(201).send({ whiteboard: detail });
   });
 
@@ -135,7 +187,7 @@ export async function registerWhiteboardRoutes(app: FastifyInstance): Promise<vo
     if (auth.kind === "connector") throw new HttpError(403, "Forbidden");
     const slug = request.params.slug.trim();
     const [board] = await db.select().from(whiteboards).where(eq(whiteboards.slug, slug)).limit(1);
-    if (!board) throw new HttpError(404, "Доска не найдена");
+    if (!board || board.deletedAt) throw new HttpError(404, "Доска не найдена");
     const { permissions } = await resolveWhiteboardAccess(auth, board);
     if (!permissions.canView) throw new HttpError(403, "Нет доступа к этой доске");
     await flushWhiteboardNow(board.id);
@@ -229,53 +281,37 @@ export async function registerWhiteboardRoutes(app: FastifyInstance): Promise<vo
 
   app.delete<{ Params: { id: string } }>("/api/v1/whiteboards/:id", async (request) => {
     const auth = await requireEmployee(request);
-    const board = await loadBoardOrThrow(request.params.id);
+    const board = await loadBoardOrThrow(request.params.id, { allowTrashed: true });
     const { permissions } = await resolveWhiteboardAccess(auth, board);
     if (!permissions.canDelete) {
       throw new HttpError(403, "Удалить доску могут только владелец или администратор");
     }
-    const [links, files] = await Promise.all([
-      db
-        .select({
-          callSessionId: meetingWhiteboards.callSessionId,
-          breakoutRoomId: meetingWhiteboards.breakoutRoomId,
-          createdById: callSessions.createdById,
-          conversationId: callSessions.conversationId,
-        })
-        .from(meetingWhiteboards)
-        .innerJoin(callSessions, eq(meetingWhiteboards.callSessionId, callSessions.id))
-        .where(eq(meetingWhiteboards.whiteboardId, board.id)),
-      db
-        .select({ s3Key: whiteboardFiles.s3Key })
-        .from(whiteboardFiles)
-        .where(eq(whiteboardFiles.whiteboardId, board.id)),
-    ]);
-
-    evictWhiteboardCache(board.id);
-    await db.delete(whiteboards).where(eq(whiteboards.id, board.id));
-    for (const f of files) {
-      void deleteObjectFromS3(f.s3Key).catch(() => {});
-    }
-    getSocketServer()?.to(`wb:${board.id}`).emit("whiteboard:deleted", { boardId: board.id });
-    for (const link of links) {
-      const listRes = await listMeetingWhiteboardsForAuth(
-        auth,
-        link.callSessionId,
-        link.breakoutRoomId ?? null,
+    if (board.deletedAt) {
+      const [summary] = await serializeWhiteboardSummaries(
+        [board],
+        new Map([[board.id, permissions]]),
       );
-      emitToRooms([`meeting:${link.callSessionId}`], "whiteboard:list_updated", {
-        meetingId: link.callSessionId,
-        breakoutRoomId: link.breakoutRoomId ?? null,
-        boards: listRes.whiteboards,
-        activeWhiteboardId: listRes.activeWhiteboardId,
-      });
-      void emitMeetingUpdatedForParticipants({
-        id: link.callSessionId,
-        createdById: link.createdById,
-        conversationId: link.conversationId,
-      }).catch(() => {});
+      return { ok: true, whiteboard: summary! };
     }
-    return { ok: true };
+    await flushWhiteboardNow(board.id);
+    evictWhiteboardCache(board.id);
+    const now = new Date();
+    const [trashed] = await db
+      .update(whiteboards)
+      .set({ deletedAt: now, deletedById: auth.sub, updatedAt: now })
+      .where(eq(whiteboards.id, board.id))
+      .returning();
+    getSocketServer()?.to(`wb:${board.id}`).emit("whiteboard:deleted", { boardId: board.id });
+    await notifyLinkedMeetingsOfBoardChange(auth, board.id, true);
+    await db
+      .update(meetingWhiteboards)
+      .set({ isActiveOnStage: false })
+      .where(eq(meetingWhiteboards.whiteboardId, board.id));
+    const [summary] = await serializeWhiteboardSummaries(
+      [trashed!],
+      new Map([[trashed!.id, permissions]]),
+    );
+    return { ok: true, whiteboard: summary! };
   });
 
   app.post<{ Params: { id: string } }>("/api/v1/whiteboards/:id/share-to-chat", async (request) => {

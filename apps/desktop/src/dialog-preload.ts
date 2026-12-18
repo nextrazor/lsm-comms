@@ -42,6 +42,8 @@ const BRIDGES: Record<string, [string, Record<string, unknown>]> = {
     {
       getSources: () => ipcRenderer.invoke("desktop:get-screen-sources"),
       openSystemSettings: () => ipcRenderer.invoke("desktop:open-screen-privacy"),
+      resetPermission: () => ipcRenderer.invoke("desktop:reset-os-screen-permission"),
+      relaunchApp: () => ipcRenderer.invoke("desktop:relaunch-app"),
       selectSource: (sourceId: string, withSystemAudio: boolean, presetId?: string) =>
         ipcRenderer.invoke("desktop:select-screen-source", { sourceId, withSystemAudio, presetId }),
       cancel: () => ipcRenderer.invoke("desktop:cancel-screen-source"),

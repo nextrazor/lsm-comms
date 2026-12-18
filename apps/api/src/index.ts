@@ -55,7 +55,9 @@ import {
   registerVoiceTranscriptionRoutes,
 } from "./routes/voice-transcription.js";
 import { registerWhiteboardFileRoutes } from "./routes/whiteboard-files.js";
+import { registerWhiteboardFolderRoutes } from "./routes/whiteboard-folders.js";
 import { registerWhiteboardMeetingRoutes } from "./routes/whiteboard-meetings.js";
+import { registerWhiteboardTrashRoutes } from "./routes/whiteboard-trash.js";
 import { registerWhiteboardRoutes } from "./routes/whiteboards.js";
 import {
   startWebhookRetryDispatcher,
@@ -97,6 +99,10 @@ import {
 import { backfillLegacyAvatarUrls } from "./services/user-profile.js";
 import { stopCallPushPulseTimers } from "./services/web-push.js";
 import { flushAllDirtyWhiteboards, stopWhiteboardTimers } from "./services/whiteboard-state.js";
+import {
+  startWhiteboardTrashReaper,
+  stopWhiteboardTrashReaper,
+} from "./services/whiteboard-trash.js";
 
 dns.setDefaultResultOrder("ipv4first");
 
@@ -318,7 +324,9 @@ async function main(): Promise<void> {
     registerPushRoutes,
     registerNotificationRoutes,
     registerUpdateRoutes,
+    registerWhiteboardTrashRoutes,
     registerWhiteboardRoutes,
+    registerWhiteboardFolderRoutes,
     registerWhiteboardMeetingRoutes,
     registerWhiteboardFileRoutes,
   ]) {
@@ -347,6 +355,7 @@ async function main(): Promise<void> {
 
   startMeetingReminderScheduler();
   startSystemMetricsCollector();
+  startWhiteboardTrashReaper();
 
   try {
     await seedDefaultAgents();
@@ -407,6 +416,7 @@ async function main(): Promise<void> {
       stopSystemMetricsCollector,
       stopProviderStatusPoller,
       stopWhiteboardTimers,
+      stopWhiteboardTrashReaper,
     ]) {
       try {
         stopTimer();

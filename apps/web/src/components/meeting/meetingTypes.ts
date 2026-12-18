@@ -5,6 +5,7 @@ import type {
   UserRole,
 } from "@lsm/shared/client";
 import { useEffect, useState } from "react";
+import { getDesktopBridge } from "../../lib/desktopBridge";
 import type { AudioLevelState, PreJoinMediaConfig } from "../../lib/mediaStudio";
 import type { CallToastItem } from "../CallReactionsLayer";
 
@@ -87,7 +88,9 @@ export function formatMediaError(kind: "mic" | "camera" | "screen", err: unknown
   const msg = err instanceof Error ? err.message : String(err);
   if (kind === "screen")
     return name === "NotAllowedError"
-      ? "Доступ к показу экрана отклонен. Если вы не нажимали «Отмена», проверьте разрешение «Запись экрана» для браузера в настройках ОС."
+      ? getDesktopBridge()?.isDesktop
+        ? "Доступ к показу экрана отклонён. Если вы не нажимали «Отмена», откройте «Настройки → Уведомления → Запись экрана», обновите разрешение в ОС и перезапустите LSM.Comms."
+        : "Доступ к показу экрана отклонен. Если вы не нажимали «Отмена», проверьте разрешение «Запись экрана» для браузера в настройках ОС."
       : `Не удалось запустить показ экрана (${name || "error"}): ${msg}`;
   if (kind === "camera") {
     if (name === "NotAllowedError")

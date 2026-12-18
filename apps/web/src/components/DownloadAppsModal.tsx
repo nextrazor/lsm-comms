@@ -1,14 +1,5 @@
 import type { ClientReleaseDTO, ClientReleasePlatform } from "@lsm/shared/client";
-import {
-  Check,
-  Copy,
-  Download,
-  Laptop,
-  Loader2,
-  Monitor,
-  RefreshCw,
-  Smartphone,
-} from "lucide-react";
+import { Check, Copy, Download, Laptop, Loader2, Smartphone } from "lucide-react";
 import {
   type MouseEvent as ReactMouseEvent,
   useCallback,
@@ -30,6 +21,7 @@ import {
 import { type DesktopUpdaterStateSnapshot, getDesktopBridge } from "../lib/desktopBridge";
 import { acquireSharedSocket } from "../lib/sharedSocket";
 import type { BeforeInstallPromptEvent } from "./app/WorkspaceApp";
+import { DesktopUpdateStatusCard } from "./DesktopUpdateStatusCard";
 import { MacInstallGuide } from "./MacInstallGuide";
 import { Badge, Button, Modal, SectionCard } from "./ui/Primitives";
 
@@ -44,6 +36,8 @@ export interface DownloadAppsModalProps {
   onCheckDesktopUpdates?: () => void;
   checkingDesktopUpdates?: boolean;
   onOpenDesktopUpdater?: () => void;
+  onDownloadDesktopUpdate?: () => void;
+  onInstallDesktopUpdate?: () => void;
   onOpenAdminReleases?: () => void;
 }
 
@@ -55,14 +49,6 @@ const OS_DISPLAY_NAME: Record<VisitorOs, string> = {
   linux: "Linux",
   unknown: "вашего устройства",
 };
-
-const ACTIVE_UPDATE_STATUSES = new Set<DesktopUpdaterStateSnapshot["status"]>([
-  "available",
-  "downloading",
-  "verifying",
-  "downloaded",
-  "installing",
-]);
 
 function formatShortDate(iso: string): string {
   try {
@@ -98,6 +84,8 @@ export function DownloadAppsModal({
   onCheckDesktopUpdates,
   checkingDesktopUpdates = false,
   onOpenDesktopUpdater,
+  onDownloadDesktopUpdate,
+  onInstallDesktopUpdate,
   onOpenAdminReleases,
 }: DownloadAppsModalProps) {
   const [releases, setReleases] = useState<ClientReleaseDTO[]>([]);
@@ -260,10 +248,6 @@ export function DownloadAppsModal({
   }, [releases]);
 
   const recommended = useMemo(() => pickRecommendedReleases(releases, env), [releases, env]);
-  const desktopBuildNumber = desktopBridge?.buildNumber ?? desktopUpdateState?.currentBuild;
-  const hasDesktopUpdate = Boolean(
-    desktopUpdateState?.release && ACTIVE_UPDATE_STATUSES.has(desktopUpdateState.status),
-  );
 
   const renderPlatformCard = (platform: ClientReleasePlatform) => {
     const info = CLIENT_PLATFORM_INFO[platform];
@@ -345,8 +329,12 @@ export function DownloadAppsModal({
       testId="download-apps-modal"
       closeTestId="download-apps-close-btn"
       icon={<Download className="h-4 w-4" />}
-      title="Скачать приложение LSM.Comms"
-      subtitle="Актуальные клиенты для компьютера и смартфона"
+      title={desktopBridge ? "Приложения и обновления" : "Скачать приложение LSM.Comms"}
+      subtitle={
+        desktopBridge
+          ? "Обновление Desktop-клиента и сборки для других устройств"
+          : "Актуальные клиенты для компьютера и смартфона"
+      }
     >
       <div className="space-y-4">
         {downloadError && (
@@ -373,49 +361,15 @@ export function DownloadAppsModal({
           </SectionCard>
         )}
         {desktopBridge && (
-          <SectionCard className="border-sky-500/30 bg-sky-500/[0.06] space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2.5">
-                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-sky-500/15 text-sky-400">
-                  <Monitor className="h-4 w-4" />
-                </div>
-                <div>
-                  <div className="text-xs font-semibold text-fg">
-                    Вы используете Desktop-приложение LSM.Comms v{desktopBridge.version}
-                    {desktopBuildNumber !== undefined ? ` (сборка #${desktopBuildNumber})` : ""}
-                  </div>
-                  <div className="text-[11px] text-fg-muted">
-                    {hasDesktopUpdate && desktopUpdateState?.release
-                      ? `Доступна версия v${desktopUpdateState.release.version}`
-                      : desktopUpdateState?.status === "up-to-date"
-                        ? "Установлена актуальная версия"
-                        : desktopUpdateState?.status === "error" && desktopUpdateState.errorMessage
-                          ? desktopUpdateState.errorMessage
-                          : "Проверьте наличие обновлений или скачайте сборку для другого устройства"}
-                  </div>
-                </div>
-              </div>
-              <div className="flex items-center gap-2">
-                {hasDesktopUpdate && onOpenDesktopUpdater ? (
-                  <Button variant="primary" size="xs" onClick={onOpenDesktopUpdater}>
-                    Открыть обновление
-                  </Button>
-                ) : (
-                  onCheckDesktopUpdates && (
-                    <Button
-                      variant="secondary"
-                      size="xs"
-                      loading={checkingDesktopUpdates}
-                      icon={<RefreshCw className="h-3 w-3" />}
-                      onClick={onCheckDesktopUpdates}
-                    >
-                      Проверить обновления
-                    </Button>
-                  )
-                )}
-              </div>
-            </div>
-          </SectionCard>
+          <DesktopUpdateStatusCard
+            desktopBridge={desktopBridge}
+            desktopUpdateState={desktopUpdateState}
+            checkingDesktopUpdates={checkingDesktopUpdates}
+            onCheckDesktopUpdates={onCheckDesktopUpdates}
+            onOpenDesktopUpdater={onOpenDesktopUpdater}
+            onDownloadDesktopUpdate={onDownloadDesktopUpdate}
+            onInstallDesktopUpdate={onInstallDesktopUpdate}
+          />
         )}
 
         {loading && releases.length === 0 ? (

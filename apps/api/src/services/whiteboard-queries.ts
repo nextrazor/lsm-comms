@@ -1,10 +1,14 @@
-import type {
-  WhiteboardDetailDTO,
-  WhiteboardFileDTO,
-  WhiteboardPermissionsDTO,
-  WhiteboardSummaryDTO,
+import {
+  computeWhiteboardTrashRetention,
+  type WhiteboardDetailDTO,
+  type WhiteboardFileDTO,
+  type WhiteboardFolderColor,
+  type WhiteboardFolderDTO,
+  type WhiteboardListScope,
+  type WhiteboardPermissionsDTO,
+  type WhiteboardSummaryDTO,
 } from "@lsm/shared";
-import { and, asc, desc, eq, ilike, inArray, isNull, or } from "drizzle-orm";
+import { and, asc, desc, eq, ilike, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { db } from "../db/index.js";
 import {
   callSessions,
@@ -13,6 +17,8 @@ import {
   meetingWhiteboards,
   users,
   whiteboardFiles,
+  whiteboardFolderItems,
+  whiteboardFolders,
   whiteboardShares,
   whiteboards,
 } from "../db/schema.js";
@@ -34,10 +40,17 @@ export interface WhiteboardMeetingLinkMeta {
   isActiveOnStage: boolean;
 }
 
+export interface WhiteboardFolderAssignmentMeta {
+  id: string;
+  name: string;
+  color: WhiteboardFolderColor;
+}
+
 export async function serializeWhiteboardSummaries(
   rows: WhiteboardRow[],
   permissionsMap: Map<string, WhiteboardPermissionsDTO>,
   linkMetaByBoardId?: Map<string, WhiteboardMeetingLinkMeta>,
+  folderByBoardId?: Map<string, WhiteboardFolderAssignmentMeta>,
 ): Promise<WhiteboardSummaryDTO[]> {
   if (rows.length === 0) return [];
   const ownerIds = Array.from(
@@ -51,8 +64,11 @@ export async function serializeWhiteboardSummaries(
           .where(inArray(users.id, ownerIds))
       : [];
   const ownerNames = new Map(ownerRows.map((u) => [u.id, u.displayName]));
+  const now = new Date();
   return rows.map((r) => {
     const link = linkMetaByBoardId?.get(r.id);
+    const folder = folderByBoardId?.get(r.id) ?? null;
+    const trashInfo = r.deletedAt ? computeWhiteboardTrashRetention(r.deletedAt, now) : null;
     return {
       id: r.id,
       slug: r.slug,
@@ -69,6 +85,13 @@ export async function serializeWhiteboardSummaries(
       lastEditedAt: toIsoOrNull(r.lastEditedAt),
       createdAt: toIso(r.createdAt),
       updatedAt: toIso(r.updatedAt),
+      folderId: folder?.id ?? null,
+      folderName: folder?.name ?? null,
+      folderColor: folder?.color ?? null,
+      deletedAt: toIsoOrNull(r.deletedAt),
+      deletedById: r.deletedById ?? null,
+      purgeAt: trashInfo?.purgeAt ?? null,
+      daysUntilPurge: trashInfo ? trashInfo.daysRemaining : null,
       ...(link
         ? {
             meetingId: link.meetingId,
@@ -153,6 +176,7 @@ export async function listMeetingWhiteboardsForAuth(
     .where(
       and(
         eq(meetingWhiteboards.callSessionId, meetingId),
+        isNull(whiteboards.deletedAt),
         breakoutRoomId === null
           ? isNull(meetingWhiteboards.breakoutRoomId)
           : eq(meetingWhiteboards.breakoutRoomId, breakoutRoomId),
@@ -200,11 +224,98 @@ export async function listMeetingWhiteboardsForAuth(
   };
 }
 
+async function loadUserFolderAssignments(
+  userId: string,
+): Promise<Map<string, WhiteboardFolderAssignmentMeta>> {
+  const rows = await db
+    .select({
+      whiteboardId: whiteboardFolderItems.whiteboardId,
+      folderId: whiteboardFolders.id,
+      folderName: whiteboardFolders.name,
+      folderColor: whiteboardFolders.color,
+    })
+    .from(whiteboardFolderItems)
+    .innerJoin(whiteboardFolders, eq(whiteboardFolderItems.folderId, whiteboardFolders.id))
+    .where(eq(whiteboardFolderItems.userId, userId));
+  const map = new Map<string, WhiteboardFolderAssignmentMeta>();
+  for (const r of rows) {
+    map.set(r.whiteboardId, { id: r.folderId, name: r.folderName, color: r.folderColor });
+  }
+  return map;
+}
+
+export async function listWhiteboardFoldersForUser(userId: string): Promise<WhiteboardFolderDTO[]> {
+  const folderRows = await db
+    .select()
+    .from(whiteboardFolders)
+    .where(eq(whiteboardFolders.userId, userId))
+    .orderBy(asc(whiteboardFolders.sortOrder), asc(whiteboardFolders.createdAt));
+  if (folderRows.length === 0) return [];
+
+  const counts = await db
+    .select({
+      folderId: whiteboardFolderItems.folderId,
+      cnt: sql<number>`count(*)::int`,
+    })
+    .from(whiteboardFolderItems)
+    .innerJoin(whiteboards, eq(whiteboardFolderItems.whiteboardId, whiteboards.id))
+    .where(
+      and(
+        eq(whiteboardFolderItems.userId, userId),
+        isNull(whiteboards.deletedAt),
+        inArray(whiteboards.scope, ["standalone", "meeting"]),
+      ),
+    )
+    .groupBy(whiteboardFolderItems.folderId);
+
+  const countMap = new Map(counts.map((c) => [c.folderId, c.cnt]));
+  return folderRows.map((f) => ({
+    id: f.id,
+    name: f.name,
+    color: f.color,
+    sortOrder: f.sortOrder,
+    boardCount: countMap.get(f.id) ?? 0,
+    createdAt: toIso(f.createdAt),
+    updatedAt: toIso(f.updatedAt),
+  }));
+}
+
 export async function listAccessibleWhiteboardsForUser(
   auth: UserTokenPayload,
-  opts?: { scope?: "all" | "standalone" | "meeting"; q?: string },
+  opts?: { scope?: WhiteboardListScope; folderId?: string | null; q?: string },
 ): Promise<WhiteboardSummaryDTO[]> {
-  const [convRows, meetingPartRows] = await Promise.all([
+  const searchPat = opts?.q?.trim() ? `%${escapeLikePattern(opts.q.trim())}%` : null;
+
+  if (opts?.scope === "trash") {
+    const scopeCond = inArray(whiteboards.scope, ["standalone", "meeting"]);
+    const ownershipCond =
+      auth.role === "admin"
+        ? scopeCond
+        : or(eq(whiteboards.ownerId, auth.sub), eq(whiteboards.deletedById, auth.sub));
+    const [trashedRows, folderByBoardId] = await Promise.all([
+      db
+        .select()
+        .from(whiteboards)
+        .where(
+          and(
+            scopeCond,
+            isNotNull(whiteboards.deletedAt),
+            ownershipCond,
+            ...(searchPat ? [ilike(whiteboards.title, searchPat)] : []),
+          ),
+        )
+        .orderBy(desc(whiteboards.deletedAt))
+        .limit(120),
+      loadUserFolderAssignments(auth.sub),
+    ]);
+    const permsMap = new Map<string, WhiteboardPermissionsDTO>();
+    for (const b of trashedRows) {
+      permsMap.set(b.id, { canView: true, canEdit: false, canModerate: true, canDelete: true });
+    }
+    return serializeWhiteboardSummaries(trashedRows, permsMap, undefined, folderByBoardId);
+  }
+
+  const [convRows, meetingPartRows, folderByBoardId] = await Promise.all([
     db
       .select({ conversationId: conversationMembers.conversationId })
       .from(conversationMembers)
@@ -213,6 +324,7 @@ export async function listAccessibleWhiteboardsForUser(
       .select({ callSessionId: meetingParticipants.callSessionId })
       .from(meetingParticipants)
       .where(eq(meetingParticipants.userId, auth.sub)),
+    loadUserFolderAssignments(auth.sub),
   ]);
   const convIds = convRows.map((r) => r.conversationId);
   const directSharedIds = new Set<string>();
@@ -290,7 +402,6 @@ export async function listAccessibleWhiteboardsForUser(
       : opts?.scope === "meeting"
         ? eq(whiteboards.scope, "meeting")
         : inArray(whiteboards.scope, ["standalone", "meeting"]);
-  const searchPat = opts?.q?.trim() ? `%${escapeLikePattern(opts.q.trim())}%` : null;
 
   const accessOr = [
     eq(whiteboards.ownerId, auth.sub),
@@ -306,6 +417,7 @@ export async function listAccessibleWhiteboardsForUser(
     .where(
       and(
         scopeFilter,
+        isNull(whiteboards.deletedAt),
         or(...accessOr),
         ...(searchPat ? [ilike(whiteboards.title, searchPat)] : []),
       ),
@@ -313,8 +425,15 @@ export async function listAccessibleWhiteboardsForUser(
     .orderBy(desc(whiteboards.updatedAt))
     .limit(120);
 
+  const filteredRows =
+    opts?.folderId === "unfiled"
+      ? rows.filter((b) => !folderByBoardId.has(b.id))
+      : opts?.folderId
+        ? rows.filter((b) => folderByBoardId.get(b.id)?.id === opts.folderId)
+        : rows;
+
   const permsMap = new Map<string, WhiteboardPermissionsDTO>();
-  for (const b of rows) {
+  for (const b of filteredRows) {
     const isAdminOrOwner = auth.role === "admin" || b.ownerId === auth.sub;
     const isLinked = linkMeta.has(b.id);
     const canEdit =
@@ -328,5 +447,5 @@ export async function listAccessibleWhiteboardsForUser(
       canDelete: isAdminOrOwner,
     });
   }
-  return serializeWhiteboardSummaries(rows, permsMap, linkMeta);
+  return serializeWhiteboardSummaries(filteredRows, permsMap, linkMeta, folderByBoardId);
 }

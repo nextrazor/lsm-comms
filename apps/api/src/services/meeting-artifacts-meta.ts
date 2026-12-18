@@ -33,6 +33,7 @@ import {
   meetingWhiteboards,
   messages,
   recordings,
+  whiteboards,
 } from "../db/schema.js";
 import { toIsoOrNull, toOverrideDto, toSimpleMessageDto } from "../lib/serializers.js";
 import type { UserTokenPayload } from "./auth.js";
@@ -143,10 +144,12 @@ export async function loadMeetingArtifactsSummaryBatch(
           cnt: sql<number>`count(*)::int`,
         })
         .from(meetingWhiteboards)
+        .innerJoin(whiteboards, eq(meetingWhiteboards.whiteboardId, whiteboards.id))
         .where(
           and(
             inArray(meetingWhiteboards.callSessionId, sessionIds),
             isNull(meetingWhiteboards.breakoutRoomId),
+            isNull(whiteboards.deletedAt),
           ),
         )
         .groupBy(meetingWhiteboards.callSessionId),
@@ -349,7 +352,13 @@ export async function listVisibleDirectCallsWithArtifactsForUser(
           OR jsonb_array_length(coalesce(mai.open_questions, '[]'::jsonb)) > 0
         )
     )
-    OR EXISTS (SELECT 1 FROM meeting_whiteboards mwb WHERE mwb.call_session_id = ${callSessions.id} AND mwb.breakout_room_id IS NULL)
+    OR EXISTS (
+      SELECT 1 FROM meeting_whiteboards mwb
+      INNER JOIN whiteboards wb ON wb.id = mwb.whiteboard_id
+      WHERE mwb.call_session_id = ${callSessions.id}
+        AND mwb.breakout_room_id IS NULL
+        AND wb.deleted_at IS NULL
+    )
   )`;
 
   return db

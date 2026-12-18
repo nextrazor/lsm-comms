@@ -3,7 +3,12 @@ import { DownloadAppsModal, type DownloadAppsModalProps } from "./DownloadAppsMo
 
 type DesktopDownloadAppsModalProps = Omit<
   DownloadAppsModalProps,
-  "desktopUpdateState" | "onCheckDesktopUpdates" | "checkingDesktopUpdates" | "onOpenDesktopUpdater"
+  | "desktopUpdateState"
+  | "onCheckDesktopUpdates"
+  | "checkingDesktopUpdates"
+  | "onOpenDesktopUpdater"
+  | "onDownloadDesktopUpdate"
+  | "onInstallDesktopUpdate"
 >;
 
 /**

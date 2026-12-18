@@ -144,7 +144,10 @@ export const MeetingRoomContent = memo(function MeetingRoomContent({
     breakoutRoomName: session.activeBreakoutRoomName,
     canModerate: session.canModerateMeeting,
     socket,
-    onToast: (msg) => onShowToast?.({ title: msg, kind: "info" }),
+    onToast: (t) =>
+      onShowToast?.(
+        typeof t === "string" ? { title: t, kind: "info" } : { ...t, kind: t.kind ?? "info" },
+      ),
   });
 
   useBackHandler(

@@ -88,6 +88,7 @@ export interface ModalProps {
   cinemaDark?: boolean;
   disabled?: boolean;
   initialFocusRef?: RefObject<HTMLElement | null>;
+  requestCloseRef?: RefObject<(() => void) | null>;
   className?: string;
   bodyClassName?: string;
 }
@@ -112,6 +113,7 @@ export function Modal({
   cinemaDark = false,
   disabled = false,
   initialFocusRef,
+  requestCloseRef,
   className = "",
   bodyClassName = "p-5 overflow-y-auto lsm-scroll",
 }: ModalProps) {
@@ -128,6 +130,14 @@ export function Modal({
       containerRef: dialogRef,
       initialFocusRef,
     });
+
+  useEffect(() => {
+    if (!requestCloseRef) return;
+    requestCloseRef.current = requestClose;
+    return () => {
+      requestCloseRef.current = null;
+    };
+  }, [requestClose, requestCloseRef]);
 
   const syncScrollFade = useCallback(() => {
     const el = bodyRef.current;

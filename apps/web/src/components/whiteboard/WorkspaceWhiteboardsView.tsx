@@ -62,9 +62,21 @@ export const WorkspaceWhiteboardsView = memo(function WorkspaceWhiteboardsView(p
 }) {
   const pushToastRef = useRef(p.pushToast);
   pushToastRef.current = p.pushToast;
-  const handleNotify = useCallback((tone: "info" | "success" | "error", message: string) => {
-    pushToastRef.current({ tone, message });
-  }, []);
+  const handleNotify = useCallback(
+    (
+      tone: "info" | "success" | "error",
+      message: string,
+      opts?: { action?: { label: string; onClick: () => void }; durationMs?: number },
+    ) => {
+      pushToastRef.current({
+        tone,
+        message,
+        ...(opts?.action ? { action: opts.action } : {}),
+        ...(opts?.durationMs !== undefined ? { durationMs: opts.durationMs } : {}),
+      });
+    },
+    [],
+  );
 
   return (
     <div className="flex flex-1 min-w-0 min-h-0 flex-col overflow-hidden">

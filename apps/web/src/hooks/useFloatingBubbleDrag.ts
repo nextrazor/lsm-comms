@@ -1,3 +1,4 @@
+import { computeAnchoredMorphPosition } from "@lsm/shared/client";
 import {
   type PointerEvent as ReactPointerEvent,
   useCallback,
@@ -77,6 +78,7 @@ export function useFloatingBubbleDrag(options: UseFloatingBubbleDragOptions = {}
 
   const suppressClickRef = useRef(false);
   const cleanupDragRef = useRef<(() => void) | null>(null);
+  const prevSizeRef = useRef({ width: fallbackWidth, height: fallbackHeight });
 
   const measureSize = useCallback(() => {
     const rect = containerRef.current?.getBoundingClientRect();
@@ -86,13 +88,38 @@ export function useFloatingBubbleDrag(options: UseFloatingBubbleDragOptions = {}
     };
   }, [fallbackHeight, fallbackWidth]);
 
+  // Keep user-dragged position smoothly anchored to the nearest horizontal edge
+  // and vertical midpoint whenever the pill/orb morphs dimensions.
+  useEffect(() => {
+    const prevSize = prevSizeRef.current;
+    prevSizeRef.current = { width: fallbackWidth, height: fallbackHeight };
+    if (
+      typeof window === "undefined" ||
+      (prevSize.width === fallbackWidth && prevSize.height === fallbackHeight)
+    ) {
+      return;
+    }
+    setPos((prev) => {
+      if (!prev) return null;
+      return computeAnchoredMorphPosition({
+        pos: prev,
+        prevWidth: prevSize.width,
+        prevHeight: prevSize.height,
+        nextWidth: fallbackWidth,
+        nextHeight: fallbackHeight,
+        viewportWidth: window.innerWidth,
+        viewportHeight: window.innerHeight,
+        margin,
+      });
+    });
+  }, [fallbackHeight, fallbackWidth, margin]);
+
   useEffect(() => {
     if (typeof window === "undefined") return;
     const reclamp = () => {
       const { width, height } = measureSize();
       setPos((prev) => (prev ? clampPosition(prev, width, height, margin) : null));
     };
-    reclamp();
     window.addEventListener("resize", reclamp);
     return () => window.removeEventListener("resize", reclamp);
   }, [margin, measureSize]);

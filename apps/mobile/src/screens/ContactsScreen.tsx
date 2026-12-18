@@ -1,9 +1,11 @@
 import {
   buildQuickTagPool,
   type ContactActivityFilter,
+  type ContactTagMatchMode,
   countContactActivityFilters,
   countContactTags,
   filterContacts,
+  toggleContactTagSelection,
 } from "@lsm/shared/client";
 import { useCallback, useMemo, useState } from "react";
 import { FlatList, View } from "react-native";
@@ -12,6 +14,7 @@ import {
   ResetUserPasswordModal,
 } from "../components/contacts/AdminContactModals";
 import { ContactRow } from "../components/contacts/ContactRow";
+import { MobileContactsTagFilter } from "../components/contacts/MobileContactsTagFilter";
 import { MobileUserProfileModal } from "../components/MobileUserProfileModal";
 import { BackPriority, useBackHandler } from "../hooks/useBackHandler";
 import type { PublicUser } from "../types";
@@ -66,7 +69,8 @@ export function ContactsScreen({
 }: ContactsScreenProps) {
   const s = useStyles();
   const [search, setSearch] = useState("");
-  const [selectedTag, setSelectedTag] = useState<string>("__all__");
+  const [selectedTags, setSelectedTags] = useState<string[]>([]);
+  const [tagMode, setTagMode] = useState<ContactTagMatchMode>("or");
   const [activityFilter, setActivityFilter] = useState<ContactActivityFilter>("all");
   const [localQuickPool, setLocalQuickPool] = useState<string[]>([]);
   const [profileUser, setProfileUser] = useState<PublicUser | null>(null);
@@ -83,11 +87,13 @@ export function ContactsScreen({
     onSendEmail && (exchangeConnected === undefined || exchangeConnected),
   );
 
-  const activeTag = selectedTag === "__all__" ? null : selectedTag;
+  const handleToggleTag = useCallback((tag: string) => {
+    setSelectedTags((prev) => toggleContactTagSelection(prev, tag));
+  }, []);
 
   const activityCounts = useMemo(
-    () => countContactActivityFilters(users, { query: search, tag: activeTag }),
-    [users, search, activeTag],
+    () => countContactActivityFilters(users, { query: search, tags: selectedTags, tagMode }),
+    [users, search, selectedTags, tagMode],
   );
 
   const activityOptions = useMemo(
@@ -134,24 +140,19 @@ export function ContactsScreen({
   );
 
   const tagCounts = useMemo(
-    () => countContactTags(users, availableTags, { query: search, activity: activityFilter }),
-    [users, availableTags, search, activityFilter],
+    () =>
+      countContactTags(users, availableTags, {
+        query: search,
+        activity: activityFilter,
+        selectedTags,
+        tagMode,
+      }),
+    [users, availableTags, search, activityFilter, selectedTags, tagMode],
   );
 
   const allTags = useMemo(
     () => Array.from(tagCounts.keys()).sort((a, b) => a.localeCompare(b, "ru")),
     [tagCounts],
-  );
-
-  const tagOptions = useMemo(
-    () => [
-      { id: "__all__", label: `Все теги (${activityCounts.all})` },
-      ...allTags.map((t) => {
-        const cnt = tagCounts.get(t) ?? 0;
-        return { id: t, label: cnt > 0 ? `#${t} (${cnt})` : `#${t}` };
-      }),
-    ],
-    [allTags, tagCounts, activityCounts.all],
   );
 
   const effectiveQuickTagPool = useMemo(
@@ -167,17 +168,18 @@ export function ContactsScreen({
     () =>
       filterContacts(users, {
         query: search,
-        tag: activeTag,
+        tags: selectedTags,
+        tagMode,
         activity: activityFilter,
       }),
-    [users, search, activeTag, activityFilter],
+    [users, search, selectedTags, tagMode, activityFilter],
   );
 
-  const hasFilter =
-    search.trim().length > 0 || selectedTag !== "__all__" || activityFilter !== "all";
+  const hasFilter = search.trim().length > 0 || selectedTags.length > 0 || activityFilter !== "all";
   const resetFilters = useCallback(() => {
     setSearch("");
-    setSelectedTag("__all__");
+    setSelectedTags([]);
+    setTagMode("or");
     setActivityFilter("all");
   }, []);
 
@@ -238,9 +240,7 @@ export function ContactsScreen({
         isAdmin={isAdmin}
         showEmailBtn={showEmailBtn}
         onProfile={setProfileUser}
-        onSelectTag={(t) =>
-          setSelectedTag((prev) => (prev.toLowerCase() === t.toLowerCase() ? "__all__" : t))
-        }
+        onSelectTag={handleToggleTag}
         onStartDm={onStartDm}
         onStartCall={onStartCall}
         onSendEmail={onSendEmail}
@@ -253,6 +253,7 @@ export function ContactsScreen({
       currentUserId,
       isAdmin,
       showEmailBtn,
+      handleToggleTag,
       onStartDm,
       onStartCall,
       onSendEmail,
@@ -282,17 +283,15 @@ export function ContactsScreen({
           value={activityFilter}
           onChange={(id) => setActivityFilter((prev) => (prev === id && id !== "all" ? "all" : id))}
         />
-        {allTags.length > 0 ? (
-          <ChipGroup
-            scrollable
-            style={s.tagsBar}
-            options={tagOptions}
-            value={selectedTag}
-            onChange={(id) =>
-              setSelectedTag((p) => (p === id && id !== "__all__" ? "__all__" : id))
-            }
-          />
-        ) : null}
+        <MobileContactsTagFilter
+          allTags={allTags}
+          tagCounts={tagCounts}
+          selectedTags={selectedTags}
+          tagMode={tagMode}
+          onToggleTag={handleToggleTag}
+          onClearTags={() => setSelectedTags([])}
+          onTagModeChange={setTagMode}
+        />
       </View>
 
       {refreshing && users.length === 0 ? (

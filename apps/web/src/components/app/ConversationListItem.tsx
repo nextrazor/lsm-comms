@@ -352,29 +352,33 @@ export const ConversationListItem = memo(function ConversationListItem(
                   )}
                 </div>
               </div>
-              <div className="mt-0.5 flex items-center justify-between gap-2">
+              <div className="mt-0.5 flex items-start justify-between gap-2">
                 {typingUsers.length > 0 ? (
                   <span
                     data-testid={`conv-typing-${c.id}`}
-                    className="truncate text-xs font-medium text-emerald-400"
+                    className="min-w-0 flex-1 line-clamp-2 break-words text-xs leading-[1.35] font-medium text-emerald-400"
                   >
                     {typingUsers.length === 1
                       ? `${typingUsers[0]?.userName ?? ""} печатает…`
                       : `${typingUsers.length} печатают…`}
                   </span>
                 ) : draftText ? (
-                  <span data-testid={`conv-draft-${c.id}`} className="truncate text-xs">
+                  <span
+                    data-testid={`conv-draft-${c.id}`}
+                    className="min-w-0 flex-1 line-clamp-2 break-words text-xs leading-[1.35]"
+                  >
                     <span className="font-medium text-rose-400">Черновик:</span>{" "}
                     <span className="text-fg-secondary">{draftText}</span>
                   </span>
                 ) : (
                   <span
-                    className={`truncate text-xs ${isSelected ? "text-fg-secondary" : "text-fg-muted"}`}
+                    data-testid={`conv-preview-${c.id}`}
+                    className={`min-w-0 flex-1 line-clamp-2 break-words text-xs leading-[1.35] ${isSelected ? "text-fg-secondary" : "text-fg-muted"}`}
                   >
                     {formatLastMessageSnippet(c, p.currentUserName)}
                   </span>
                 )}
-                <div className="flex items-center gap-1 shrink-0">
+                <div className="flex shrink-0 items-center gap-1 pt-0.5">
                   {c.hasExternalMember && (
                     <span className="rounded px-1.5 py-0.5 text-[11px] font-medium border border-amber-500/30 bg-amber-500/12 text-amber-400">
                       Внешний

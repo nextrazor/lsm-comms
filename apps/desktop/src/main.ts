@@ -4,7 +4,6 @@ import {
   app,
   BrowserWindow,
   type DesktopCapturerSource,
-  desktopCapturer,
   ipcMain,
   Menu,
   type MenuItemConstructorOptions,
@@ -42,9 +41,12 @@ import { attachOidcNavigationGuard } from "./oidc-guard";
 import {
   createWindowsBadgeImage,
   ensureWindowsPortableAumid,
+  fetchDesktopScreenSources,
   getOsPermissionStatus,
   openOsSettings,
   requestOsMediaAccess,
+  resetOsScreenPermission,
+  type ScreenSourcesFetchResult,
 } from "./permissions";
 import { createDesktopUpdater, type UpdaterReleaseInfo, type UpdaterState } from "./updater";
 
@@ -95,10 +97,6 @@ const clearIdleCacheTimer = () => {
   }
 };
 
-interface ScreenSourcesFetchResult {
-  sources: DesktopCapturerSource[];
-  permissionError: string | null;
-}
 let pendingScreenPick: {
   sources: DesktopCapturerSource[];
   permissionError: string | null;
@@ -375,37 +373,13 @@ function resolvePendingPick(result: { video?: DesktopCapturerSource; audio?: "lo
   pick.resolve(result);
 }
 
-async function fetchScreenSources(): Promise<ScreenSourcesFetchResult> {
-  const thumbnailSize = { width: 256, height: 144 };
-  try {
-    return {
-      sources: await desktopCapturer.getSources({
-        types: ["screen", "window"],
-        thumbnailSize,
-        fetchWindowIcons: true,
-      }),
-      permissionError: null,
-    };
-  } catch (err) {
-    try {
-      return {
-        sources: await desktopCapturer.getSources({ types: ["screen"], thumbnailSize }),
-        permissionError: null,
-      };
-    } catch (screenErr) {
-      const e = screenErr instanceof Error ? screenErr : err instanceof Error ? err : null;
-      return { sources: [], permissionError: e ? e.message : "Не удалось получить список экранов" };
-    }
-  }
-}
-
 async function openScreenPickerDialog(): Promise<{
   video?: DesktopCapturerSource;
   audio?: "loopback";
 }> {
   closeWin(pickerWindow);
   resolvePendingPick({});
-  const initialFetchPromise = fetchScreenSources();
+  const initialFetchPromise = fetchDesktopScreenSources();
   return new Promise((resolve) => {
     pendingScreenPick = { sources: [], permissionError: null, initialFetchPromise, resolve };
     pickerWindow = openModalWindow({
@@ -467,6 +441,11 @@ function focusMainWindow(opts?: { steal?: boolean }): void {
 
 const quitApp = () => {
   isQuitting = true;
+  app.quit();
+};
+const relaunchApp = () => {
+  isQuitting = true;
+  app.relaunch();
   app.quit();
 };
 const checkUpdatesFromMenu = () => {
@@ -856,6 +835,11 @@ function registerIpcHandlers(): void {
       section === "screen"
         ? openOsSettings(section)
         : Promise.resolve(false),
+    "desktop:reset-os-screen-permission": () => resetOsScreenPermission(),
+    "desktop:relaunch-app": () => {
+      relaunchApp();
+      return true;
+    },
     "desktop:check-updates": (_e, p) =>
       updater?.checkForUpdates({
         silent: Boolean(p && typeof p === "object" && (p as { silent?: unknown }).silent === true),
@@ -933,12 +917,13 @@ function registerIpcHandlers(): void {
         };
       const pendingFetch = pick.initialFetchPromise;
       pick.initialFetchPromise = null;
-      const result = await (pendingFetch ?? fetchScreenSources());
+      const result = await (pendingFetch ?? fetchDesktopScreenSources());
       if (pendingScreenPick !== pick || !alive(pickerWindow)) {
         result.sources = [];
         return {
           sources: [],
           permissionError: null,
+          screenPermissionStatus: result.screenPermissionStatus,
           platform: process.platform,
           theme: getActiveTheme(),
         };
@@ -954,6 +939,7 @@ function registerIpcHandlers(): void {
           appIconDataUrl: s.appIcon && !s.appIcon.isEmpty() ? s.appIcon.toDataURL() : null,
         })),
         permissionError: result.permissionError,
+        screenPermissionStatus: result.screenPermissionStatus,
         platform: process.platform,
         theme: getActiveTheme(),
         selectedPreset: currentScreenSharePreset,

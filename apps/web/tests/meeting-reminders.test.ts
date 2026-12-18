@@ -38,21 +38,39 @@ test("findCalendarNotificationTargetMatch resolves Exchange and internal LSM tar
     myResponseType: "NoResponseReceived",
     attendees: [],
   };
-  const ev = { meetingId: "mtg-1", occurrenceId: "occ-1" } as CalendarEventDTO;
+  const ev1 = {
+    meetingId: "mtg-1",
+    occurrenceId: "occ-1",
+    startAt: "2026-06-15T09:00:00.000Z",
+  } as CalendarEventDTO;
+  const ev2 = {
+    meetingId: "mtg-1",
+    occurrenceId: "occ-2",
+    startAt: "2026-06-22T11:00:00.000Z",
+  } as CalendarEventDTO;
 
   assert.equal(
-    findCalendarNotificationTargetMatch({ externalEventId: "ext-uuid-1" }, [ev], [ext])
+    findCalendarNotificationTargetMatch({ externalEventId: "ext-uuid-1" }, [ev1, ev2], [ext])
       .externalEvent?.id,
     "ext-uuid-1",
   );
   assert.equal(
-    findCalendarNotificationTargetMatch({ ewsItemId: "ews-item-1" }, [ev], [ext]).externalEvent
-      ?.ewsItemId,
+    findCalendarNotificationTargetMatch({ ewsItemId: "ews-item-1" }, [ev1, ev2], [ext])
+      .externalEvent?.ewsItemId,
     "ews-item-1",
   );
   assert.equal(
-    findCalendarNotificationTargetMatch({ meetingId: "mtg-1" }, [ev], [ext]).event?.meetingId,
-    "mtg-1",
+    findCalendarNotificationTargetMatch({ meetingId: "mtg-1" }, [ev1, ev2], [ext]).event
+      ?.occurrenceId,
+    "occ-1",
+  );
+  assert.equal(
+    findCalendarNotificationTargetMatch(
+      { meetingId: "mtg-1", startAt: "2026-06-22T11:00:00.000Z" },
+      [ev1, ev2],
+      [ext],
+    ).event?.occurrenceId,
+    "occ-2",
   );
 });
 
@@ -136,4 +154,29 @@ test("handleWorkspaceUserNotification builds join action for internal reminder a
   assert.deepEqual(openedCalendar, [
     { externalEventId: "ext-9", ewsItemId: "ews-9", startAt: "2026-06-16T09:00:00.000Z" },
   ]);
+
+  handleWorkspaceUserNotification(baseCtx, {
+    id: "n-resched-1",
+    userId: "u-1",
+    type: "meeting_rescheduled",
+    title: "Встреча перенесена",
+    body: "«Синк» • 17.06, 14:00 (30 мин) • Иван",
+    payload: {
+      source: "lsm",
+      meetingId: "m-42",
+      startAt: "2026-06-17T11:00:00.000Z",
+    },
+    readAt: null,
+    createdAt: "2026-06-15T09:00:00.000Z",
+  });
+
+  assert.equal(toasts[2]?.tone, "warning");
+  assert.equal(toasts[2]?.actionLabel, "В календарь");
+  toasts[2]?.runAction?.();
+  assert.deepEqual(openedCalendar[1], {
+    meetingId: "m-42",
+    externalEventId: undefined,
+    ewsItemId: undefined,
+    startAt: "2026-06-17T11:00:00.000Z",
+  });
 });

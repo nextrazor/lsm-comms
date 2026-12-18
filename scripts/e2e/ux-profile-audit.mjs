@@ -291,7 +291,10 @@ async function runUxPerf() {
     await page.locator('[role="dialog"]').first().waitFor({ timeout: 5000 });
     await page.keyboard.press("Escape");
 
-    await page.locator('[data-testid="toggle-theme-btn"]:visible').click();
+    await page.getByTestId("rail-profile-btn").click();
+    await page.locator('[data-testid="open-profile-settings-btn"]:visible').click();
+    await page.getByTestId("settings-theme-light").click();
+    await page.keyboard.press("Escape");
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.getByTestId(`conv-item-${dmId}`).waitFor({ timeout: 10000 });
     assert(
@@ -326,7 +329,9 @@ async function runUxPerf() {
     await checkOverflow(mobPage, "mobile-chat", report.data.overflows);
     await report.screenshot(mobPage, "mobile-light-chat.png");
     await mobPage.getByTestId("mobile-profile-btn").click();
-    await mobPage.locator('[data-testid="toggle-theme-btn"]:visible').click();
+    await mobPage.locator('[data-testid="open-profile-settings-btn"]:visible').click();
+    await mobPage.getByTestId("settings-theme-dark").click();
+    await mobPage.keyboard.press("Escape");
     await report.screenshot(mobPage, "mobile-dark-chat.png");
 
     await page.goto(`${WEB_URL}/m/${meet.inviteSlug}`, { waitUntil: "domcontentloaded" });

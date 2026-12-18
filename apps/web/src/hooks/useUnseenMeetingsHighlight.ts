@@ -25,8 +25,11 @@ export function findCalendarNotificationTargetMatch(
     return { event: null, externalEvent: matched ?? null };
   }
   if (target.meetingId) {
+    const exact = target.startAt
+      ? events.find((e) => e.meetingId === target.meetingId && e.startAt === target.startAt)
+      : undefined;
     return {
-      event: events.find((e) => e.meetingId === target.meetingId) ?? null,
+      event: exact ?? events.find((e) => e.meetingId === target.meetingId) ?? null,
       externalEvent: null,
     };
   }

@@ -1,4 +1,4 @@
-import { Check, Mic, RefreshCw, SlidersHorizontal, Video } from "lucide-react";
+import { Check, Mic, RefreshCw, Video } from "lucide-react";
 import { useEffect, useState } from "react";
 import {
   isMobileAudioEnvironment,
@@ -16,23 +16,18 @@ import {
   SpeakerOutputControl,
 } from "./ui/MediaControls";
 import { MicHotkeySettings } from "./ui/MicHotkeySettings";
-import { Button, Field, Modal, SectionCard } from "./ui/Primitives";
-import { type SettingsHubSection, SettingsTabBar } from "./ui/SettingsTabBar";
+import { Button, Field, SectionCard } from "./ui/Primitives";
 
 export interface AudioVideoSettingsModalProps {
-  open: boolean;
   onClose: () => void;
-  onSwitchSettingsTab?: (tab: SettingsHubSection) => void;
-  showExchangeTab?: boolean;
   allowMemeBackgrounds?: boolean;
+  panelAnimClass?: string;
 }
 
 export function AudioVideoSettingsModal({
-  open,
   onClose,
-  onSwitchSettingsTab,
-  showExchangeTab = true,
   allowMemeBackgrounds = true,
+  panelAnimClass = "",
 }: AudioVideoSettingsModalProps) {
   const [config, setConfig] = useState<PreJoinMediaConfig>(() => loadSavedMediaConfig());
   const [savedPing, setSavedPing] = useState(false);
@@ -51,8 +46,8 @@ export function AudioVideoSettingsModal({
   const isMobileEnv = isMobileAudioEnvironment();
 
   useEffect(() => {
-    if (open) void refreshDevices();
-  }, [open, refreshDevices]);
+    void refreshDevices();
+  }, [refreshDevices]);
 
   const updateConfig = (next: PreJoinMediaConfig) => {
     setConfig(next);
@@ -60,44 +55,11 @@ export function AudioVideoSettingsModal({
     setSavedPing(true);
   };
 
-  if (!open) return null;
-
   return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      size="xl"
-      className="sm:max-h-[min(calc(var(--lsm-vh,100dvh)-2rem),840px)]"
-      testId="audio-video-settings-modal"
-      ariaLabel="Настройки аудио и видео"
-      title="Настройки"
-      subtitle="Устройства, звук и виртуальный фон по умолчанию для всех звонков"
-      icon={<SlidersHorizontal className="h-4 w-4" />}
-      bodyClassName="!p-0 flex flex-1 min-h-0 flex-col overflow-hidden"
-      footer={
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="inline-flex items-center gap-1.5 text-xs text-fg-muted">
-            {savedPing ? (
-              <>
-                <Check className="h-3.5 w-3.5 text-emerald-400" />
-                <span>Сохранено для будущих звонков</span>
-              </>
-            ) : (
-              <span>Изменения сохраняются автоматически</span>
-            )}
-          </span>
-          <Button variant="secondary" size="md" onClick={onClose}>
-            Закрыть
-          </Button>
-        </div>
-      }
-    >
-      <SettingsTabBar
-        active="media"
-        onSelect={onSwitchSettingsTab}
-        showExchange={showExchangeTab}
-      />
-      <div className="lsm-scroll flex-1 min-h-0 overflow-y-auto px-3.5 sm:px-5 pt-3 pb-4 space-y-3">
+    <div className="flex flex-1 min-h-0 flex-col overflow-hidden">
+      <div
+        className={`lsm-scroll flex-1 min-h-0 overflow-y-auto px-3.5 sm:px-5 pt-3 pb-4 space-y-3 ${panelAnimClass}`}
+      >
         <SectionCard className="space-y-3 p-3.5">
           <div className="flex items-center justify-between gap-2">
             <div className="text-[11px] font-semibold uppercase tracking-wider text-fg-secondary">
@@ -225,6 +187,23 @@ export function AudioVideoSettingsModal({
           />
         </SectionCard>
       </div>
-    </Modal>
+      <div className="border-t border-line bg-surface-subtle/60 px-3.5 sm:px-5 py-3 sm:py-3.5 shrink-0">
+        <div className="animate-lsm-settings-footer flex flex-wrap items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5 text-xs text-fg-muted">
+            {savedPing ? (
+              <>
+                <Check className="h-3.5 w-3.5 text-emerald-400" />
+                <span>Сохранено для будущих звонков</span>
+              </>
+            ) : (
+              <span>Изменения сохраняются автоматически</span>
+            )}
+          </span>
+          <Button variant="secondary" size="md" onClick={onClose}>
+            Закрыть
+          </Button>
+        </div>
+      </div>
+    </div>
   );
 }

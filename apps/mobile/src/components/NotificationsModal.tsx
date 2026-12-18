@@ -46,6 +46,7 @@ export interface NotificationsModalProps {
 const NOTIF_ICON: Record<UserNotificationType | string, IoniconName> = {
   missed_call: "call-outline",
   meeting_invited: "videocam-outline",
+  meeting_rescheduled: "time-outline",
   meeting_reminder: "alarm-outline",
   meeting_deleted: "calendar-outline",
   added_to_conversation: "chatbubbles-outline",
@@ -112,7 +113,12 @@ export function NotificationsModal({
     if (type === "missed_call") return { fg: colors.dangerText, bg: colors.dangerSurface };
     if (type === "added_to_conversation")
       return { fg: colors.successText, bg: colors.successSurface };
-    if (type === "meeting_deleted" || type === "lobby_request" || type === "meeting_reminder") {
+    if (
+      type === "meeting_deleted" ||
+      type === "lobby_request" ||
+      type === "meeting_reminder" ||
+      type === "meeting_rescheduled"
+    ) {
       return { fg: colors.warningText, bg: colors.warningSurface };
     }
     return { fg: colors.primaryText, bg: colors.accentSoft };
@@ -151,10 +157,24 @@ export function NotificationsModal({
       };
     }
     const isMeetingNotif = item.type === "meeting_invited" || item.type === "meeting_reminder";
+    const isMeetingRescheduled = item.type === "meeting_rescheduled";
     const isExchangeMeeting =
       p.source === "exchange" ||
       typeof p.externalEventId === "string" ||
       typeof p.ewsItemId === "string";
+    if (isMeetingRescheduled && (meetingId || slug || isExchangeMeeting)) {
+      return {
+        label: "В календарь",
+        icon: "calendar-outline",
+        tone: "warning",
+        run: runWithRead(() => {
+          if (onOpenCalendar) {
+            onClose();
+            onOpenCalendar();
+          } else onAction(item);
+        }),
+      };
+    }
     if (isMeetingNotif && (meetingId || slug)) {
       return {
         label: "Присоединиться",

@@ -12,15 +12,12 @@ import {
   Mail,
   Megaphone,
   MessagesSquare,
-  Moon,
   PanelLeftClose,
   PanelLeftOpen,
   PenTool,
-  Settings,
   ShieldCheck,
   Sparkles,
   Star,
-  Sun,
   Users,
   Video,
 } from "lucide-react";
@@ -30,7 +27,9 @@ import { NotificationCenterPopover } from "../NotificationCenterPopover";
 import { UserAvatar } from "../UserAvatar";
 import type { NavSection } from "./AppAuthGate";
 import { ComposeMenuPopover } from "./ComposeMenuPopover";
+import { resolveRailAppsButtonPresentation } from "./navRailHelpers";
 import { ProfileMenuPopover } from "./ProfileMenuPopover";
+import { useRailScrollIndicators } from "./useRailScrollIndicators";
 
 export const NAV_SECTION_TITLE: Record<NavSection, string> = {
   chats: "Чаты",
@@ -67,8 +66,6 @@ interface ShellProps {
   unreadInboxCount: number;
   unseenMeetingsCount?: number;
   socketConnected: boolean;
-  theme: "dark" | "light";
-  toggleTheme: () => void;
   soundEnabled: boolean;
   notifications: UserNotificationItem[];
   unreadNotificationsCount: number;
@@ -279,8 +276,6 @@ export function MobileTopHeader(p: ShellProps) {
           {p.railProfileOpen && (
             <ProfileMenuPopover
               user={user}
-              theme={p.theme}
-              showThemeToggle
               statusEmojiTestId="mobile-profile-status-emoji"
               className="right-0 top-full mt-1.5 w-60 shadow-xl"
               onOpenSettings={() => {
@@ -290,10 +285,6 @@ export function MobileTopHeader(p: ShellProps) {
               onOpenOwnProfile={() => {
                 p.setRailProfileOpen(false);
                 p.onOpenOwnProfile();
-              }}
-              onToggleTheme={() => {
-                p.toggleTheme();
-                p.setRailProfileOpen(false);
               }}
               onOpenDownloadApps={
                 !getDesktopBridge() && p.onOpenDownloadApps
@@ -312,8 +303,47 @@ export function MobileTopHeader(p: ShellProps) {
   );
 }
 
+const RAIL_FOCUS_RING =
+  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/70";
+
+const railActiveIndicatorClass = (expanded: boolean) =>
+  `pointer-events-none absolute top-1/2 -translate-y-1/2 w-[3px] rounded-r-full bg-[var(--lsm-accent)] ${
+    expanded ? "-left-2 h-5" : "-left-1.5 h-6"
+  }`;
+
 export function DesktopNavRail(p: ShellProps) {
   const { user, effectiveNav, navRailExpanded, isExternalUser } = p;
+  const {
+    scrollAreaRef,
+    indicators: scrollIndicators,
+    syncScrollIndicators,
+  } = useRailScrollIndicators(
+    `${navRailExpanded}:${isExternalUser}:${user.role}`,
+    `nav-tab-${effectiveNav}`,
+  );
+
+  const isDesktop = Boolean(getDesktopBridge());
+  const appsBtn = resolveRailAppsButtonPresentation({
+    isDesktop,
+    expanded: navRailExpanded,
+    desktopUpdateVersion: p.desktopUpdateVersion,
+    desktopUpdateMandatory: p.desktopUpdateMandatory,
+  });
+  const canShowAppsBtn = Boolean(
+    p.onOpenDownloadApps || (appsBtn.hasUpdate && p.onOpenDesktopUpdater),
+  );
+  const handleAppsOrUpdateClick = () => {
+    p.setRailNotificationsOpen(false);
+    p.setRailProfileOpen(false);
+    if (p.onOpenDownloadApps) {
+      p.onOpenDownloadApps();
+      return;
+    }
+    if (appsBtn.hasUpdate && p.onOpenDesktopUpdater) {
+      p.onOpenDesktopUpdater();
+    }
+  };
+
   const railToggleBtn = (
     <button
       type="button"
@@ -324,8 +354,8 @@ export function DesktopNavRail(p: ShellProps) {
       aria-label={navRailExpanded ? "Свернуть панель навигации" : "Развернуть панель навигации"}
       className={
         navRailExpanded
-          ? "flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-fg-muted hover:bg-tint-strong hover:text-fg transition"
-          : "mt-1 flex h-6 w-full items-center justify-center rounded-md text-fg-muted hover:bg-tint-strong hover:text-fg transition"
+          ? `flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-fg-muted hover:bg-tint-strong hover:text-fg transition cursor-pointer ${RAIL_FOCUS_RING}`
+          : `mt-1 flex h-6 w-full items-center justify-center rounded-md text-fg-muted hover:bg-tint-strong hover:text-fg transition cursor-pointer ${RAIL_FOCUS_RING}`
       }
     >
       {navRailExpanded ? (
@@ -337,91 +367,193 @@ export function DesktopNavRail(p: ShellProps) {
   );
   return (
     <nav
+      data-testid="desktop-nav-rail"
       aria-label="Основная навигация"
-      className={`hidden md:flex shrink-0 flex-col justify-between border-r border-white/[0.07] bg-[var(--lsm-rail)] py-2.5 select-none transition-[width] duration-200 ${navRailExpanded ? "w-[196px] px-2" : "w-[88px] px-1.5"}`}
+      className={`hidden md:flex h-full min-h-0 shrink-0 flex-col border-r border-line bg-[var(--lsm-rail)] py-2.5 select-none transition-[width] duration-200 ${navRailExpanded ? "w-[196px]" : "w-[88px]"}`}
     >
-      <div className="flex flex-col gap-1">
+      <div
+        className={`shrink-0 mb-1.5 flex border-b border-line pb-2 ${navRailExpanded ? "mx-2 flex-row items-center justify-between px-1.5" : "mx-1.5 flex-col items-center"}`}
+      >
         <div
-          className={`mb-2 flex border-b border-white/[0.07] pb-2 ${navRailExpanded ? "flex-row items-center justify-between px-1.5" : "flex-col items-center"}`}
+          className={`flex items-center ${navRailExpanded ? "gap-2 min-w-0" : "flex-col gap-0.5"}`}
+          title="LSM.Comms"
         >
-          <div
-            className={`flex items-center ${navRailExpanded ? "gap-2 min-w-0" : "flex-col gap-0.5"}`}
-            title="LSM.Comms"
-          >
-            <LsmLogoMark className="h-8 w-8" iconClassName="h-4 w-4" />
-            {navRailExpanded ? (
-              <span className="truncate text-[13px] font-bold tracking-tight text-white">
-                LSM.Comms
-              </span>
-            ) : (
-              <span className="text-[9.5px] font-bold uppercase tracking-wider text-fg-muted">
-                LSM
-              </span>
-            )}
-          </div>
-          {railToggleBtn}
+          <LsmLogoMark className="h-8 w-8" iconClassName="h-4 w-4" />
+          {navRailExpanded ? (
+            <span className="truncate text-[13px] font-bold tracking-tight text-fg">LSM.Comms</span>
+          ) : (
+            <span className="text-[9.5px] font-bold uppercase tracking-wider text-fg-muted">
+              LSM
+            </span>
+          )}
         </div>
+        {railToggleBtn}
+      </div>
 
-        {NAV_ITEMS.filter((it) => !it.employeeOnly || !isExternalUser).map((it) => {
-          const Icon = it.icon;
-          const active = effectiveNav === it.id;
-          const badge =
-            it.id === "chats"
-              ? p.totalUnreadMessages
-              : it.id === "mail"
-                ? p.unreadInboxCount
-                : it.id === "calendar"
-                  ? (p.unseenMeetingsCount ?? 0)
-                  : 0;
-          const badgeTestId =
-            it.id === "chats"
-              ? "nav-chats-unread-badge"
-              : it.id === "mail"
-                ? "nav-mail-unread-badge"
-                : it.id === "calendar"
-                  ? "nav-calendar-unseen-badge"
-                  : undefined;
-          return (
-            <button
-              key={it.id}
-              type="button"
-              data-testid={`nav-tab-${it.id}`}
-              onClick={() => p.onSelectNav(it.id)}
-              title={it.label}
-              aria-label={it.label}
-              className={`relative flex w-full items-center rounded-xl transition ${navRailExpanded ? "flex-row gap-2.5 px-3 py-2 text-left" : "flex-col justify-center gap-1 px-1 py-2.5 text-center"} ${active ? "bg-[var(--lsm-accent-soft)] text-[var(--lsm-accent)] font-semibold" : "text-fg-secondary hover:bg-tint-strong hover:text-fg font-medium"}`}
-            >
-              {active && (
+      <div className="relative flex flex-1 min-h-0 flex-col">
+        <div
+          ref={scrollAreaRef}
+          data-testid="desktop-nav-rail-scroll"
+          onScroll={syncScrollIndicators}
+          className={`lsm-rail-scroll flex flex-1 min-h-0 flex-col gap-1 overflow-y-auto overflow-x-hidden py-1 ${navRailExpanded ? "px-2" : "px-1.5"}`}
+        >
+          {NAV_ITEMS.filter((it) => !it.employeeOnly || !isExternalUser).map((it) => {
+            const Icon = it.icon;
+            const active = effectiveNav === it.id;
+            const badge =
+              it.id === "chats"
+                ? p.totalUnreadMessages
+                : it.id === "mail"
+                  ? p.unreadInboxCount
+                  : it.id === "calendar"
+                    ? (p.unseenMeetingsCount ?? 0)
+                    : 0;
+            const badgeTestId =
+              it.id === "chats"
+                ? "nav-chats-unread-badge"
+                : it.id === "mail"
+                  ? "nav-mail-unread-badge"
+                  : it.id === "calendar"
+                    ? "nav-calendar-unseen-badge"
+                    : undefined;
+            return (
+              <div key={it.id} className="relative shrink-0">
+                {active && (
+                  <span
+                    aria-hidden="true"
+                    data-testid={`nav-tab-active-indicator-${it.id}`}
+                    className={railActiveIndicatorClass(navRailExpanded)}
+                  />
+                )}
+                <button
+                  type="button"
+                  data-testid={`nav-tab-${it.id}`}
+                  aria-current={active ? "page" : undefined}
+                  onClick={() => p.onSelectNav(it.id)}
+                  title={it.label}
+                  aria-label={it.label}
+                  className={`relative flex w-full items-center rounded-xl transition cursor-pointer ${RAIL_FOCUS_RING} ${navRailExpanded ? "flex-row gap-2.5 px-3 py-2 text-left" : "flex-col justify-center gap-1 px-1 py-2.5 text-center"} ${active ? "bg-[var(--lsm-accent-soft)] text-[var(--lsm-accent)] font-semibold" : "text-fg-secondary hover:bg-tint-strong hover:text-fg font-medium"}`}
+                >
+                  <span className="relative inline-flex items-center justify-center shrink-0">
+                    <Icon className="h-[19px] w-[19px]" />
+                    {badge > 0 && (
+                      <span
+                        data-testid={badgeTestId}
+                        className={`absolute -right-2 -top-1 flex min-w-[16px] items-center justify-center rounded-full bg-[var(--lsm-accent)] px-1 text-[9px] font-bold leading-tight text-white ring-2 tabular-nums ${active ? "ring-[var(--lsm-surface)]" : "ring-[var(--lsm-rail)]"}`}
+                      >
+                        {badge > 99 ? "99+" : badge}
+                      </span>
+                    )}
+                  </span>
+                  <span
+                    className={
+                      navRailExpanded
+                        ? "truncate text-[13px] leading-tight"
+                        : it.id === "calendar"
+                          ? "w-full text-[10px] leading-tight whitespace-nowrap"
+                          : "w-full truncate text-[10.5px] leading-tight"
+                    }
+                  >
+                    {it.label}
+                  </span>
+                </button>
+              </div>
+            );
+          })}
+
+          {user.role === "admin" && (
+            <>
+              <div className="my-1 shrink-0 border-t border-line" />
+              <div className="relative shrink-0">
+                {effectiveNav === "admin" && (
+                  <span
+                    aria-hidden="true"
+                    data-testid="nav-tab-active-indicator-admin"
+                    className={railActiveIndicatorClass(navRailExpanded)}
+                  />
+                )}
+                <button
+                  type="button"
+                  data-testid="nav-tab-admin"
+                  aria-current={effectiveNav === "admin" ? "page" : undefined}
+                  onClick={() => p.onSelectNav(effectiveNav === "admin" ? "chats" : "admin")}
+                  title="Администрирование"
+                  aria-label="Администрирование"
+                  className={`relative flex w-full items-center rounded-xl transition cursor-pointer ${RAIL_FOCUS_RING} ${navRailExpanded ? "flex-row gap-2.5 px-3 py-2 text-left" : "flex-col justify-center gap-1 px-1 py-2.5 text-center"} ${effectiveNav === "admin" ? "bg-[var(--lsm-accent-soft)] text-[var(--lsm-accent)] font-semibold" : "text-fg-secondary hover:bg-tint-strong hover:text-fg font-medium"}`}
+                >
+                  <span className="relative inline-flex items-center justify-center shrink-0">
+                    <ShieldCheck className="h-[19px] w-[19px]" />
+                  </span>
+                  <span
+                    className={
+                      navRailExpanded
+                        ? "truncate text-[13px] leading-tight"
+                        : "w-full truncate text-[10.5px] leading-tight"
+                    }
+                  >
+                    Админ
+                  </span>
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+        {scrollIndicators.canScrollUp && (
+          <div
+            aria-hidden="true"
+            data-testid="desktop-nav-rail-scroll-fade-top"
+            className="pointer-events-none absolute inset-x-0 top-0 h-4 bg-gradient-to-b from-[var(--lsm-rail)] to-transparent"
+          />
+        )}
+        {scrollIndicators.canScrollDown && (
+          <div
+            aria-hidden="true"
+            data-testid="desktop-nav-rail-scroll-fade-bottom"
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-5 bg-gradient-to-t from-[var(--lsm-rail)] to-transparent"
+          />
+        )}
+      </div>
+
+      <div
+        data-testid="desktop-nav-rail-footer"
+        className={`shrink-0 mt-1.5 flex flex-col gap-1 border-t border-line pt-2 ${navRailExpanded ? "px-2" : "px-1.5"}`}
+      >
+        {canShowAppsBtn && (
+          <button
+            type="button"
+            data-testid="nav-download-app-btn"
+            data-update-available={appsBtn.hasUpdate ? "true" : "false"}
+            onClick={handleAppsOrUpdateClick}
+            title={appsBtn.title}
+            aria-label={appsBtn.ariaLabel}
+            className={`relative flex w-full items-center rounded-xl transition cursor-pointer ${RAIL_FOCUS_RING} ${
+              appsBtn.tone === "mandatory"
+                ? "bg-amber-500/15 text-amber-600 dark:text-amber-300 hover:bg-amber-500/25"
+                : appsBtn.tone === "update"
+                  ? "bg-sky-500/15 text-sky-600 dark:text-sky-300 hover:bg-sky-500/25"
+                  : "text-fg-secondary hover:bg-tint-strong hover:text-fg"
+            } ${navRailExpanded ? "flex-row gap-2.5 px-3 py-1.5 text-left" : "flex-col justify-center gap-0.5 px-1 py-1.5 text-center"}`}
+          >
+            <span className="relative inline-flex items-center justify-center shrink-0">
+              <Download className="h-[17px] w-[17px]" />
+              {appsBtn.hasUpdate && (
                 <span
                   aria-hidden="true"
-                  className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full bg-[var(--lsm-accent)]"
+                  className={`absolute -right-1 -top-1 h-2 w-2 rounded-full animate-pulse ${appsBtn.tone === "mandatory" ? "bg-amber-500 dark:bg-amber-400" : "bg-sky-500 dark:bg-sky-400"}`}
                 />
               )}
-              <span className="relative inline-flex items-center justify-center shrink-0">
-                <Icon className="h-[19px] w-[19px]" />
-                {badge > 0 && (
-                  <span
-                    data-testid={badgeTestId}
-                    className={`absolute -right-2 -top-1 flex min-w-[16px] items-center justify-center rounded-full bg-[var(--lsm-accent)] px-1 text-[9px] font-bold leading-tight text-white ring-2 tabular-nums ${active ? "ring-[var(--lsm-surface)]" : "ring-[var(--lsm-rail)]"}`}
-                  >
-                    {badge > 99 ? "99+" : badge}
-                  </span>
-                )}
-              </span>
-              <span
-                className={
-                  navRailExpanded
-                    ? "truncate text-[13px] leading-tight"
-                    : it.id === "calendar"
-                      ? "w-full text-[10px] leading-tight whitespace-nowrap"
-                      : "w-full truncate text-[10.5px] leading-tight"
-                }
-              >
-                {it.label}
-              </span>
-            </button>
-          );
-        })}
+            </span>
+            <span
+              className={
+                navRailExpanded
+                  ? `truncate text-xs ${appsBtn.hasUpdate ? "font-semibold" : "font-medium"}`
+                  : `w-full truncate text-[10px] leading-tight ${appsBtn.hasUpdate ? "font-semibold" : "font-medium"}`
+              }
+            >
+              {appsBtn.label}
+            </span>
+          </button>
+        )}
 
         <div className="relative" data-ui-popover-root>
           <button
@@ -437,13 +569,13 @@ export function DesktopNavRail(p: ShellProps) {
             }}
             title="Уведомления"
             aria-label="Уведомления"
-            className={`relative flex w-full items-center rounded-xl transition ${navRailExpanded ? "flex-row gap-2.5 px-3 py-2 text-left" : "flex-col justify-center gap-1 px-1 py-2 text-center"} ${p.railNotificationsOpen ? "bg-tint-strong text-fg font-semibold" : "text-fg-secondary hover:bg-tint-strong hover:text-fg font-medium"}`}
+            className={`relative flex w-full items-center rounded-xl transition cursor-pointer ${RAIL_FOCUS_RING} ${navRailExpanded ? "flex-row gap-2.5 px-3 py-1.5 text-left" : "flex-col justify-center gap-0.5 px-1 py-1.5 text-center"} ${p.railNotificationsOpen ? "bg-tint-strong text-fg font-semibold" : "text-fg-secondary hover:bg-tint-strong hover:text-fg font-medium"}`}
           >
             <span className="relative inline-flex items-center justify-center shrink-0">
               {p.soundEnabled || p.unreadNotificationsCount > 0 ? (
-                <Bell className="h-[19px] w-[19px]" />
+                <Bell className="h-[17px] w-[17px]" />
               ) : (
-                <BellOff className="h-[19px] w-[19px]" />
+                <BellOff className="h-[17px] w-[17px]" />
               )}
               {p.unreadNotificationsCount > 0 && (
                 <span
@@ -457,8 +589,8 @@ export function DesktopNavRail(p: ShellProps) {
             <span
               className={
                 navRailExpanded
-                  ? "truncate text-[13px] leading-tight"
-                  : "w-full truncate text-[10.5px] leading-tight"
+                  ? "truncate text-xs leading-tight"
+                  : "w-full truncate text-[10px] leading-tight"
               }
             >
               {navRailExpanded ? "Уведомления" : "События"}
@@ -485,147 +617,6 @@ export function DesktopNavRail(p: ShellProps) {
           />
         </div>
 
-        {user.role === "admin" && (
-          <>
-            <div className="my-1 border-t border-white/[0.07]" />
-            <button
-              type="button"
-              data-testid="nav-tab-admin"
-              onClick={() => p.onSelectNav(effectiveNav === "admin" ? "chats" : "admin")}
-              title="Администрирование"
-              aria-label="Администрирование"
-              className={`relative flex w-full items-center rounded-xl transition ${navRailExpanded ? "flex-row gap-2.5 px-3 py-2 text-left" : "flex-col justify-center gap-1 px-1 py-2 text-center"} ${effectiveNav === "admin" ? "bg-[var(--lsm-accent-soft)] text-[var(--lsm-accent)] font-semibold" : "text-slate-400 hover:bg-white/[0.06] hover:text-slate-100 font-medium"}`}
-            >
-              {effectiveNav === "admin" && (
-                <span
-                  aria-hidden="true"
-                  className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full bg-[var(--lsm-accent)]"
-                />
-              )}
-              <span className="relative inline-flex items-center justify-center shrink-0">
-                <ShieldCheck className="h-[19px] w-[19px]" />
-              </span>
-              <span
-                className={
-                  navRailExpanded
-                    ? "truncate text-[13px] leading-tight"
-                    : "w-full truncate text-[10.5px] leading-tight"
-                }
-              >
-                Админ
-              </span>
-            </button>
-          </>
-        )}
-      </div>
-
-      <div className="flex flex-col gap-1 border-t border-white/[0.07] pt-2">
-        {getDesktopBridge() && p.desktopUpdateVersion && p.onOpenDesktopUpdater && (
-          <button
-            type="button"
-            data-testid="nav-desktop-update-btn"
-            onClick={p.onOpenDesktopUpdater}
-            title="Доступно обновление приложения"
-            aria-label="Доступно обновление приложения"
-            className={`relative flex w-full items-center rounded-xl transition cursor-pointer ${
-              p.desktopUpdateMandatory
-                ? "bg-amber-500/15 text-amber-300 hover:bg-amber-500/25"
-                : "bg-sky-500/15 text-sky-300 hover:bg-sky-500/25"
-            } ${navRailExpanded ? "flex-row gap-2.5 px-3 py-1.5 text-left" : "flex-col justify-center gap-0.5 px-1 py-1.5 text-center"}`}
-          >
-            <span className="relative inline-flex items-center justify-center shrink-0">
-              <Download className="h-[17px] w-[17px]" />
-              <span
-                aria-hidden="true"
-                className={`absolute -right-1 -top-1 h-2 w-2 rounded-full animate-pulse ${p.desktopUpdateMandatory ? "bg-amber-400" : "bg-sky-400"}`}
-              />
-            </span>
-            <span
-              className={
-                navRailExpanded
-                  ? "truncate text-xs font-semibold"
-                  : "w-full truncate text-[10px] leading-tight font-semibold"
-              }
-            >
-              {navRailExpanded ? `Обновить v${p.desktopUpdateVersion}` : "Обновить"}
-            </span>
-          </button>
-        )}
-        {p.onOpenDownloadApps && (
-          <button
-            type="button"
-            data-testid="nav-download-app-btn"
-            onClick={p.onOpenDownloadApps}
-            title="Скачать десктопное и мобильное приложение"
-            aria-label="Скачать десктопное и мобильное приложение"
-            className={`flex w-full items-center rounded-xl text-fg-secondary hover:bg-tint-strong hover:text-fg transition cursor-pointer ${navRailExpanded ? "flex-row gap-2.5 px-3 py-1.5 text-left" : "flex-col justify-center gap-0.5 px-1 py-1.5 text-center"}`}
-          >
-            <Download className="h-[17px] w-[17px] shrink-0" />
-            <span
-              className={
-                navRailExpanded
-                  ? "truncate text-xs font-medium"
-                  : "w-full truncate text-[10px] leading-tight font-medium"
-              }
-            >
-              {getDesktopBridge()
-                ? navRailExpanded
-                  ? "Приложения и версия"
-                  : "Приложения"
-                : navRailExpanded
-                  ? "Скачать приложение"
-                  : "Скачать"}
-            </span>
-          </button>
-        )}
-        <button
-          type="button"
-          data-testid="toggle-theme-btn"
-          onClick={p.toggleTheme}
-          title={p.theme === "dark" ? "Светлая тема" : "Тёмная тема"}
-          aria-label={p.theme === "dark" ? "Включить светлую тему" : "Включить тёмную тему"}
-          className={`flex w-full items-center rounded-xl text-fg-secondary hover:bg-tint-strong hover:text-fg transition ${navRailExpanded ? "flex-row gap-2.5 px-3 py-1.5 text-left" : "flex-col justify-center gap-0.5 px-1 py-1.5 text-center"}`}
-        >
-          {p.theme === "dark" ? (
-            <Sun className="h-[17px] w-[17px] shrink-0" />
-          ) : (
-            <Moon className="h-[17px] w-[17px] shrink-0" />
-          )}
-          <span
-            className={
-              navRailExpanded
-                ? "truncate text-xs font-medium"
-                : "w-full truncate text-[10px] leading-tight font-medium"
-            }
-          >
-            {navRailExpanded ? (p.theme === "dark" ? "Светлая тема" : "Тёмная тема") : "Тема"}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          data-testid="nav-settings-btn"
-          onClick={() => {
-            p.setRailNotificationsOpen(false);
-            p.setRailProfileOpen(false);
-            p.onOpenProfileSettings();
-          }}
-          title="Настройки"
-          aria-label="Настройки"
-          className={`flex w-full items-center rounded-xl text-fg-secondary hover:bg-tint-strong hover:text-fg transition ${navRailExpanded ? "flex-row gap-2.5 px-3 py-1.5 text-left" : "flex-col justify-center gap-0.5 px-1 py-1.5 text-center"}`}
-        >
-          <Settings className="h-[17px] w-[17px] shrink-0" />
-          <span
-            className={
-              navRailExpanded
-                ? "truncate text-xs font-medium"
-                : "w-full truncate text-[10px] leading-tight font-medium"
-            }
-          >
-            Настройки
-          </span>
-        </button>
-
         <div className="relative" data-ui-popover-root>
           <button
             type="button"
@@ -636,7 +627,7 @@ export function DesktopNavRail(p: ShellProps) {
             }}
             title={`${user.displayName} (${p.socketConnected ? "в сети" : "переподключение..."})`}
             aria-label="Профиль пользователя"
-            className={`relative flex w-full items-center rounded-xl hover:bg-white/[0.06] transition ${navRailExpanded ? "flex-row gap-2.5 px-2.5 py-1.5 text-left" : "flex-col justify-center gap-0.5 px-1 py-1.5 text-center"}`}
+            className={`relative flex w-full items-center rounded-xl transition cursor-pointer ${RAIL_FOCUS_RING} ${p.railProfileOpen ? "bg-tint-strong text-fg" : "hover:bg-tint-strong"} ${navRailExpanded ? "flex-row gap-2.5 px-2.5 py-1.5 text-left" : "flex-col justify-center gap-0.5 px-1 py-1.5 text-center"}`}
           >
             <span className="relative inline-flex items-center justify-center shrink-0">
               <UserAvatar
@@ -654,8 +645,8 @@ export function DesktopNavRail(p: ShellProps) {
             <span
               className={
                 navRailExpanded
-                  ? "truncate text-xs font-medium text-slate-200"
-                  : "w-full truncate text-[10px] leading-tight font-medium text-slate-400"
+                  ? "truncate text-xs font-medium text-fg"
+                  : "w-full truncate text-[10px] leading-tight font-medium text-fg-secondary"
               }
             >
               {navRailExpanded ? user.displayName : "Профиль"}
@@ -664,7 +655,6 @@ export function DesktopNavRail(p: ShellProps) {
           {p.railProfileOpen && (
             <ProfileMenuPopover
               user={user}
-              theme={p.theme}
               statusEmojiTestId="rail-profile-status-emoji"
               className="bottom-0 left-full ml-2 w-64 shadow-2xl"
               onOpenSettings={() => {
@@ -675,7 +665,6 @@ export function DesktopNavRail(p: ShellProps) {
                 p.setRailProfileOpen(false);
                 p.onOpenOwnProfile();
               }}
-              onToggleTheme={p.toggleTheme}
               onLogout={p.onLogout}
             />
           )}

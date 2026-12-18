@@ -177,7 +177,10 @@ test("Android messaging notification templates include MessagingStyle media, Rem
   assert.match(receiverKt, /\/api\/v1\/conversations\/.*\/read/);
   assert.match(serviceKt, /LsmMessagingHelper\.postMessageNotification/);
   assert.match(serviceKt, /MEETINGS_CHANNEL_ID = "lsm_meetings_v1"/);
-  assert.match(serviceKt, /"meeting_reminder", "meeting_created" -> MEETINGS_CHANNEL_ID/);
+  assert.match(
+    serviceKt,
+    /"meeting_reminder", "meeting_created", "meeting_rescheduled" -> MEETINGS_CHANNEL_ID/,
+  );
 });
 
 test("Android realtime status notification is dismissible, deduplicated on resume, and exposes channel settings", async () => {
@@ -324,4 +327,43 @@ test("Android updater and notification plugins register distinct FileProvider su
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
+});
+
+test("routeNotificationTapData routes meeting_rescheduled to calendar even when meetingId is present", async () => {
+  const { routeNotificationTapData } = await import("../src/hooks/notificationTapHandler.ts");
+  const navigated: string[] = [];
+  const preJoined: string[] = [];
+  let minimized = false;
+
+  const handlers = {
+    getActiveCall: () => ({ directCallId: null, session: { meeting: { id: "active-1" } } }),
+    setIsCallMinimized: (v: boolean) => {
+      minimized = v;
+    },
+    setPendingOpenCall: () => {},
+    setPendingMeetingSlug: () => {},
+    openConversationFromOutside: () => {},
+    navigateTab: (tab: string) => {
+      navigated.push(tab);
+    },
+    onOpenPreJoin: (opts: { meetingId: string }) => {
+      preJoined.push(opts.meetingId);
+    },
+    applyIncomingUrl: () => {},
+  };
+
+  routeNotificationTapData(
+    {
+      type: "meeting_rescheduled",
+      meetingId: "mtg-99",
+      url: "/?openSection=calendar&meetingId=mtg-99",
+    },
+    handlers,
+  );
+  assert.deepEqual(navigated, ["calendar"]);
+  assert.deepEqual(preJoined, []);
+  assert.equal(minimized, true);
+
+  routeNotificationTapData({ type: "meeting_reminder", meetingId: "mtg-99" }, handlers);
+  assert.deepEqual(preJoined, ["mtg-99"]);
 });

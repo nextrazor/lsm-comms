@@ -3,6 +3,7 @@ import type {
   WhiteboardAppStateSnapshot,
   WhiteboardEditPolicy,
   WhiteboardElementRecord,
+  WhiteboardFolderColor,
   WhiteboardScope,
 } from "@lsm/shared";
 import { sql } from "drizzle-orm";
@@ -47,6 +48,8 @@ export const whiteboards = pgTable(
     lastEditedById: uuid("last_edited_by_id").references(() => users.id, { onDelete: "set null" }),
     lastEditedByName: text("last_edited_by_name"),
     lastEditedAt: ts("last_edited_at"),
+    deletedAt: ts("deleted_at"),
+    deletedById: uuid("deleted_by_id").references(() => users.id, { onDelete: "set null" }),
     createdAt: tsNow("created_at"),
     updatedAt: tsNow("updated_at"),
   },
@@ -54,6 +57,43 @@ export const whiteboards = pgTable(
     uniqueIndex("whiteboards_slug_unique").on(t.slug),
     index("whiteboards_owner_updated_idx").on(t.ownerId, t.updatedAt),
     index("whiteboards_scope_updated_idx").on(t.scope, t.updatedAt),
+    index("whiteboards_deleted_at_idx").on(t.deletedAt).where(sql`${t.deletedAt} IS NOT NULL`),
+  ],
+);
+
+export const whiteboardFolders = pgTable(
+  "whiteboard_folders",
+  {
+    id: pk(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    color: text("color").$type<WhiteboardFolderColor>().notNull().default("sky"),
+    sortOrder: integer("sort_order").notNull().default(0),
+    createdAt: tsNow("created_at"),
+    updatedAt: tsNow("updated_at"),
+  },
+  (t) => [index("whiteboard_folders_user_order_idx").on(t.userId, t.sortOrder, t.createdAt)],
+);
+
+export const whiteboardFolderItems = pgTable(
+  "whiteboard_folder_items",
+  {
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    whiteboardId: uuid("whiteboard_id")
+      .notNull()
+      .references(() => whiteboards.id, { onDelete: "cascade" }),
+    folderId: uuid("folder_id")
+      .notNull()
+      .references(() => whiteboardFolders.id, { onDelete: "cascade" }),
+    addedAt: tsNow("added_at"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.whiteboardId] }),
+    index("whiteboard_folder_items_folder_idx").on(t.folderId),
   ],
 );
 

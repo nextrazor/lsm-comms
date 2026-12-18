@@ -238,8 +238,11 @@ export function useWhiteboardSession({
   const deleteBoard = useCallback(
     async (boardId: string) => {
       if (!authToken || !meetingId) return;
+      const targetBoard = boardsRef.current.find((b) => b.id === boardId);
       try {
-        await api.removeMeetingWhiteboard(authToken, meetingId, boardId, { breakoutRoomId });
+        const res = await api.removeMeetingWhiteboard(authToken, meetingId, boardId, {
+          breakoutRoomId,
+        });
         const next = boardsRef.current.filter((b) => b.id !== boardId);
         setBoards(next);
         if (activeBoardId === boardId) {
@@ -247,6 +250,49 @@ export function useWhiteboardSession({
           setActiveBoardId(fallback);
           if (!fallback) setStageOpen(false);
           if (canModerateMeeting) await syncStageWithServer(fallback);
+        }
+        const label = targetBoard?.title ? `«${targetBoard.title}»` : "";
+        if (res.trashedBoardId) {
+          const trashedId = res.trashedBoardId;
+          pushToast(
+            {
+              tone: "info",
+              message: `Доска ${label} перемещена в корзину`,
+              action: {
+                label: "Отменить",
+                onClick: () => {
+                  void api
+                    .restoreWhiteboard(authToken, trashedId)
+                    .then(() => refreshBoards())
+                    .then(() => {
+                      pushToast({ tone: "success", message: `Доска ${label} восстановлена` });
+                    })
+                    .catch((err) => {
+                      pushToast({
+                        tone: "warning",
+                        message:
+                          err instanceof Error ? err.message : "Не удалось восстановить доску",
+                      });
+                    });
+                },
+              },
+            },
+            10_000,
+          );
+        } else if (res.detachedStandalone) {
+          pushToast(
+            {
+              tone: "info",
+              message: `Доска ${label} убрана со встречи`,
+              action: {
+                label: "Отменить",
+                onClick: () => {
+                  void attachExisting(boardId);
+                },
+              },
+            },
+            10_000,
+          );
         }
       } catch (err) {
         pushToast({
@@ -262,6 +308,8 @@ export function useWhiteboardSession({
       activeBoardId,
       canModerateMeeting,
       syncStageWithServer,
+      refreshBoards,
+      attachExisting,
       pushToast,
     ],
   );

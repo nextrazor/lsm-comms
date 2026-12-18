@@ -90,7 +90,7 @@ export function registerWhiteboardSocketHandlers(
         .from(whiteboards)
         .where(eq(whiteboards.id, payload.boardId))
         .limit(1);
-      if (!board) {
+      if (!board || board.deletedAt) {
         ack?.({ ok: false, error: "Доска не найдена" });
         return;
       }
@@ -180,7 +180,7 @@ export function registerWhiteboardSocketHandlers(
         .from(whiteboards)
         .where(eq(whiteboards.id, parsed.data.boardId))
         .limit(1);
-      if (!board) {
+      if (!board || board.deletedAt) {
         ack?.({ ok: false, error: "Доска удалена" });
         return;
       }
@@ -250,7 +250,7 @@ export function registerWhiteboardSocketHandlers(
       .from(whiteboards)
       .where(eq(whiteboards.id, parsed.data.boardId))
       .limit(1);
-    if (!board) return;
+    if (!board || board.deletedAt) return;
     const { permissions } = await resolveWhiteboardAccess(auth, board, {
       ...(scope.meetingId ? { meetingId: scope.meetingId } : {}),
       ...(scope.breakoutRoomId ? { breakoutRoomId: scope.breakoutRoomId } : {}),

@@ -1,7 +1,7 @@
 {
   "name": "@lsm/desktop",
-  "version": "0.2.15",
-  "buildNumber": 18,
+  "version": "0.2.16",
+  "buildNumber": 19,
   "private": true,
   "description": "LSM.Comms Desktop Client (Electron wrapper for macOS & Windows)",
   "productName": "LSM.Comms",

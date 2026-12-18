@@ -145,6 +145,7 @@ export type PushNotificationKind =
   | "mail"
   | "meeting_reminder"
   | "meeting_created"
+  | "meeting_rescheduled"
   | "test";
 
 export interface PushNotificationPayloadDTO {

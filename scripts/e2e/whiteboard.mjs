@@ -300,10 +300,13 @@ async function runWhiteboard() {
     assert(tabsRes.data.whiteboards?.length === 2, "Expected 2 meeting whiteboard tabs");
     const secondTabId = tabsRes.data.whiteboards.find((b) => b.id !== mainBoardId).id;
     await orgS.page.getByTestId(`wb-tab-delete-${secondTabId}`).click();
+    await orgS.page.waitForSelector('[data-testid="wb-confirm-dialog"]', { timeout: 5_000 });
+    await orgS.page.getByTestId("wb-confirm-submit").click();
     await waitFor(async () => {
       const r = await apiJson(`/api/v1/meetings/${meeting.id}/whiteboards`, { token: org.token });
       return r.ok && r.data.whiteboards?.length === 1;
     }, 10_000);
+    await orgS.page.waitForSelector('[data-testid="call-toast-action"]', { timeout: 5_000 });
 
     // SeaweedFS S3 image upload + fetch verification + PNG snapshot to meeting chat
     const s3Up = await apiJson(`/api/v1/whiteboards/${mainBoardId}/files`, {
@@ -450,6 +453,90 @@ async function runWhiteboard() {
       });
     }
     report.data.checks.egressWhiteboardLayouts = { pass: true };
+
+    // 8. Folders, delete confirmation, Undo button in toast, and 30-day Trash with permanent delete now
+    await orgS.page.goto(WEB_URL, { waitUntil: "networkidle" });
+    await orgS.page.getByTestId("nav-tab-whiteboards").click();
+    await orgS.page.waitForSelector('[data-testid="whiteboards-panel"]', { timeout: 10_000 });
+
+    // Create a folder
+    await orgS.page.getByTestId("wb-folder-create-btn").click();
+    await orgS.page.waitForSelector('[data-testid="wb-folder-modal"]', { timeout: 5_000 });
+    await orgS.page.getByTestId("wb-folder-name-input").fill(`E2E Папка ${runTag}`);
+    await orgS.page.getByTestId("wb-folder-color-emerald").click();
+    const createFolderP = orgS.page.waitForResponse(
+      (r) =>
+        r.request().method() === "POST" &&
+        new URL(r.url()).pathname === "/api/v1/whiteboard-folders",
+      { timeout: 10_000 },
+    );
+    await orgS.page.getByTestId("wb-folder-submit-btn").click();
+    const createdFolder = (await (await createFolderP).json()).folder;
+    assert(createdFolder?.id, "Whiteboard folder creation failed");
+
+    // Move createdWb into the new folder and filter by it
+    await orgS.page.getByTestId(`wb-move-folder-btn-${createdWb.id}`).click();
+    await orgS.page.getByTestId(`wb-move-folder-opt-${createdWb.id}-${createdFolder.id}`).click();
+    await orgS.page.waitForSelector(`[data-testid="wb-card-folder-${createdWb.id}"]`, {
+      timeout: 8_000,
+    });
+    await orgS.page.getByTestId(`wb-nav-folder-${createdFolder.id}`).click();
+    await orgS.page.waitForSelector(`[data-testid="wb-card-${createdWb.id}"]`, { timeout: 8_000 });
+
+    // Request delete -> cancel in confirmation dialog -> board remains intact
+    await orgS.page.getByTestId(`wb-delete-${createdWb.id}`).click();
+    await orgS.page.waitForSelector('[data-testid="wb-confirm-dialog"]', { timeout: 5_000 });
+    await orgS.page.getByTestId("wb-confirm-cancel").click();
+    assert(
+      (await orgS.page.getByTestId(`wb-card-${createdWb.id}`).count()) === 1,
+      "Board should stay after cancelling deletion",
+    );
+
+    // Confirm delete -> board moves to Trash -> click "Отменить" in toast -> restored!
+    await orgS.page.getByTestId(`wb-delete-${createdWb.id}`).click();
+    await orgS.page.getByTestId("wb-confirm-submit").click();
+    await waitFor(
+      async () => (await orgS.page.getByTestId(`wb-card-${createdWb.id}`).count()) === 0,
+      8_000,
+    );
+    const undoBtn = orgS.page.getByTestId("workspace-toast-action").last();
+    await undoBtn.waitFor({ state: "visible", timeout: 6_000 });
+    await undoBtn.click();
+    await orgS.page.waitForSelector(`[data-testid="wb-card-${createdWb.id}"]`, { timeout: 8_000 });
+
+    // Delete again -> open Trash -> verify 30-day countdown -> permanent delete now
+    await orgS.page.getByTestId(`wb-delete-${createdWb.id}`).click();
+    await orgS.page.getByTestId("wb-confirm-submit").click();
+    await orgS.page.getByTestId("wb-nav-trash").click();
+    await orgS.page.waitForSelector(`[data-testid="wb-trash-card-${createdWb.id}"]`, {
+      timeout: 8_000,
+    });
+    const countdownText = await orgS.page
+      .getByTestId(`wb-trash-countdown-${createdWb.id}`)
+      .textContent();
+    assert(countdownText?.includes("30"), `Expected 30-day trash countdown, got: ${countdownText}`);
+
+    await orgS.page.getByTestId(`wb-delete-permanent-${createdWb.id}`).click();
+    await orgS.page.waitForSelector('[data-testid="wb-confirm-dialog"]', { timeout: 5_000 });
+    await orgS.page.getByTestId("wb-confirm-submit").click();
+    await waitFor(
+      async () => (await orgS.page.getByTestId(`wb-trash-card-${createdWb.id}`).count()) === 0,
+      8_000,
+    );
+    const afterPurge = await apiJson(`/api/v1/whiteboards/${createdWb.id}`, { token: org.token });
+    assert(
+      afterPurge.status === 404,
+      `Expected 404 after permanent delete, got ${afterPurge.status}`,
+    );
+
+    // Clean up folder
+    await orgS.page.getByTestId(`wb-folder-delete-${createdFolder.id}`).click();
+    await orgS.page.getByTestId("wb-confirm-submit").click();
+    await waitFor(
+      async () => (await orgS.page.getByTestId(`wb-nav-folder-${createdFolder.id}`).count()) === 0,
+      8_000,
+    );
+    report.data.checks.foldersConfirmUndoAndTrash = { pass: true, folderId: createdFolder.id };
 
     assert(
       externalRequests.length === 0,

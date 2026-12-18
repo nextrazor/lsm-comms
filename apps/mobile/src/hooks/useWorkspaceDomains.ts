@@ -412,6 +412,11 @@ export function useWorkspaceDomains(p: UseWorkspaceDomainsParams) {
         else if (callerId) await callActions.handleStartCallWithUser(callerId, false);
         return;
       }
+      if (item.type === "meeting_rescheduled") {
+        if (callActions.activeCallRef.current) p.setIsCallMinimized(true);
+        p.onNavigateTab("calendar");
+        return;
+      }
       if (item.type === "meeting_invited" || item.type === "meeting_reminder") {
         const isExchange =
           payload.source === "exchange" ||

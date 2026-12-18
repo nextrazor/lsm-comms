@@ -376,11 +376,11 @@ if (!pgUnavailable) {
     });
     assert.equal(badRangeRes.statusCode, 400);
 
-    // Persist two consecutive high-CPU + high-network samples in a synthetic historical hour
-    // to verify hourly rollup upsert and peak episode coalescing.
-    const t1 = new Date("2025-06-15T14:10:00.000Z");
-    const t2 = new Date("2025-06-15T14:11:00.000Z");
-    const bucketHour = new Date("2025-06-15T14:00:00.000Z");
+    // Persist two consecutive high-CPU + high-network samples in a synthetic isolated future hour
+    // so they never collide with live buckets and stay within the top-100 peaks DESC limit.
+    const t1 = new Date("2036-06-15T14:10:00.000Z");
+    const t2 = new Date("2036-06-15T14:11:00.000Z");
+    const bucketHour = new Date("2036-06-15T14:00:00.000Z");
     testBucketDates.push(bucketHour);
 
     const testRoom = {

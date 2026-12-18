@@ -150,7 +150,24 @@ export function buildWeekBlocksByDay(
 export { buildMonthGrid, MONTH_NAMES, RSVP_META, WEEKDAY_HEADERS } from "@lsm/shared/client";
 
 export const NEW_MEETING_HIGHLIGHT_RING =
-  "ring-2 ring-amber-400/80 shadow-[0_0_16px_rgba(251,191,36,0.22)]";
+  "border-amber-500/85! dark:border-amber-400/90! ring-1 ring-inset ring-amber-500/60 dark:ring-amber-400/75 shadow-[inset_0_0_14px_rgba(245,158,11,0.16)]";
+
+export const NEW_MEETING_PILL_HIGHLIGHT_RING =
+  "border-amber-500/85! dark:border-amber-400/90! ring-1 ring-inset ring-amber-500/55 dark:ring-amber-400/75";
+
+const WEEK_BLOCK_TITLE_CLAMP_CLASSES: Record<number, string> = {
+  1: "truncate",
+  2: "line-clamp-2 break-words",
+  3: "line-clamp-3 break-words",
+  4: "line-clamp-4 break-words",
+  5: "line-clamp-5 break-words",
+  6: "line-clamp-6 break-words",
+};
+
+export function getWeekBlockTitleClampClass(maxLines: number): string {
+  const clamped = Math.max(1, Math.min(6, Math.trunc(maxLines)));
+  return WEEK_BLOCK_TITLE_CLAMP_CLASSES[clamped] ?? "truncate";
+}
 
 export function isNewMeetingHighlighted(
   source: "lsm" | "exchange",
@@ -217,7 +234,7 @@ export function resolveCalendarEventTone(opts: {
 export function getCalendarEventPillClass(tone: CalendarEventVisualTone): string {
   switch (tone) {
     case "selected":
-      return "bg-accent-fill text-white ring-1 ring-sky-300";
+      return "bg-accent-fill text-white ring-1 ring-inset ring-sky-300";
     case "modified":
       return "border border-amber-300 bg-amber-100 text-amber-950 hover:bg-amber-200/80 dark:border-amber-500/35 dark:bg-amber-500/20 dark:text-amber-100 dark:hover:bg-amber-500/30";
     case "organizer":
@@ -231,7 +248,7 @@ export function getCalendarEventPillClass(tone: CalendarEventVisualTone): string
 
 export function getCalendarOutlookPillClass(selected: boolean): string {
   return selected
-    ? "bg-cyan-700 text-white ring-1 ring-cyan-300"
+    ? "bg-cyan-700 text-white ring-1 ring-inset ring-cyan-300"
     : "border border-cyan-300 bg-cyan-100 text-cyan-950 hover:bg-cyan-200/80 dark:border-cyan-500/35 dark:bg-cyan-500/18 dark:text-cyan-100 dark:hover:bg-cyan-500/30";
 }
 

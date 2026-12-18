@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { PushNotificationPayloadDTO } from "@lsm/shared";
 import { clearSocketPresenceState, setSocketPresenceState } from "../src/realtime/client-focus.js";
-import { deduplicateNewExchangeMeetingsForNotice } from "../src/services/meeting-invite-notify.js";
+import { findRescheduledExchangeEvents } from "../src/services/exchange-calendar-sync.js";
+import {
+  deduplicateNewExchangeMeetingsForNotice,
+  hasMeetingOtherAttendees,
+} from "../src/services/meeting-invite-notify.js";
 import {
   applyPrivacyMask,
   isCategoryEnabledForDevice,
@@ -41,6 +45,19 @@ test("notification privacy masks meeting_reminder and meeting_created payloads",
   const maskedNew = applyPrivacyMask(created, true);
   assert.equal(maskedNew.title, "Новая встреча");
   assert.equal(maskedNew.body, "Вам назначена новая встреча в LSM.Comms");
+
+  const rescheduled: PushNotificationPayloadDTO = {
+    type: "meeting_rescheduled",
+    title: "Встреча перенесена",
+    body: "«Совет директоров» • 16.06, 15:00",
+    tag: "resched-1",
+    url: "/?openSection=calendar&meetingId=m-1",
+    meetingId: "m-1",
+    timestamp: "2026-06-15T11:00:00.000Z",
+  };
+  const maskedResched = applyPrivacyMask(rescheduled, true);
+  assert.equal(maskedResched.title, "Встреча перенесена");
+  assert.equal(maskedResched.body, "Изменилось расписание встречи в LSM.Comms");
 });
 
 test("isCategoryEnabledForDevice respects notifyMeetings flag with default true", () => {
@@ -154,4 +171,153 @@ test("realtime-stream suppresses focused devices for meetings category and respe
 
   clearSocketPresenceState("sock-mtg-mob");
   unreg();
+});
+
+test("findRescheduledExchangeEvents detects shifted upcoming external meetings and filters out unchanged/self/declined/past", () => {
+  const nowMs = Date.parse("2026-06-15T10:00:00.000Z");
+  const existingById = new Map([
+    [
+      "ews-moved",
+      {
+        startAt: new Date("2026-06-16T10:00:00.000Z"),
+        endAt: new Date("2026-06-16T11:00:00.000Z"),
+        isCancelled: false,
+      },
+    ],
+    [
+      "ews-same",
+      {
+        startAt: new Date("2026-06-16T12:00:00.000Z"),
+        endAt: new Date("2026-06-16T12:30:00.000Z"),
+        isCancelled: false,
+      },
+    ],
+    [
+      "ews-self",
+      {
+        startAt: new Date("2026-06-16T14:00:00.000Z"),
+        endAt: new Date("2026-06-16T15:00:00.000Z"),
+        isCancelled: false,
+      },
+    ],
+    [
+      "ews-declined",
+      {
+        startAt: new Date("2026-06-16T16:00:00.000Z"),
+        endAt: new Date("2026-06-16T17:00:00.000Z"),
+        isCancelled: false,
+      },
+    ],
+    [
+      "ews-past",
+      {
+        startAt: new Date("2026-06-14T10:00:00.000Z"),
+        endAt: new Date("2026-06-14T11:00:00.000Z"),
+        isCancelled: false,
+      },
+    ],
+  ]);
+
+  const baseEv = {
+    ewsChangeKey: "ck-1",
+    bodyPreview: null,
+    bodyText: null,
+    bodyHtml: null,
+    location: "Комната 1",
+    organizerName: "Олег",
+    organizerEmail: "oleg@corp.local",
+    isAllDay: false,
+    isRecurring: false,
+    isCancelled: false,
+    myResponseType: "Accept",
+    attendees: [],
+    detailsHydrated: true,
+  };
+
+  const shifted = findRescheduledExchangeEvents({
+    existingById,
+    nextEvents: [
+      {
+        ...baseEv,
+        ewsItemId: "ews-moved",
+        subject: "Синк команды",
+        startAt: "2026-06-16T11:00:00.000Z",
+        endAt: "2026-06-16T12:00:00.000Z",
+      },
+      {
+        ...baseEv,
+        ewsItemId: "ews-same",
+        subject: "Без переноса",
+        startAt: "2026-06-16T12:00:00.000Z",
+        endAt: "2026-06-16T12:30:00.000Z",
+      },
+      {
+        ...baseEv,
+        ewsItemId: "ews-self",
+        subject: "Моя встреча",
+        organizerEmail: "me@corp.local",
+        startAt: "2026-06-16T15:00:00.000Z",
+        endAt: "2026-06-16T16:00:00.000Z",
+      },
+      {
+        ...baseEv,
+        ewsItemId: "ews-declined",
+        subject: "Отклонённая",
+        myResponseType: "Decline",
+        startAt: "2026-06-16T17:00:00.000Z",
+        endAt: "2026-06-16T18:00:00.000Z",
+      },
+      {
+        ...baseEv,
+        ewsItemId: "ews-past",
+        subject: "Прошлая",
+        startAt: "2026-06-14T11:00:00.000Z",
+        endAt: "2026-06-14T12:00:00.000Z",
+      },
+    ],
+    insertedIdByEwsId: new Map([["ews-moved", "ext-uuid-moved"]]),
+    selfEmail: "me@corp.local",
+    nowMs,
+  });
+
+  assert.equal(shifted.length, 1);
+  assert.equal(shifted[0]?.id, "ext-uuid-moved");
+  assert.equal(shifted[0]?.ewsItemId, "ews-moved");
+  assert.equal(shifted[0]?.previousStartAt, "2026-06-16T10:00:00.000Z");
+  assert.equal(shifted[0]?.startAt, "2026-06-16T11:00:00.000Z");
+});
+
+test("hasMeetingOtherAttendees counts external and optional external attendees", () => {
+  assert.equal(
+    hasMeetingOtherAttendees(
+      { externalAttendeeEmails: [], optionalExternalAttendeeEmails: [] },
+      ["org-1"],
+      "org-1",
+    ),
+    false,
+  );
+  assert.equal(
+    hasMeetingOtherAttendees(
+      { externalAttendeeEmails: ["guest@ext.test"], optionalExternalAttendeeEmails: [] },
+      ["org-1"],
+      "org-1",
+    ),
+    true,
+  );
+  assert.equal(
+    hasMeetingOtherAttendees(
+      { externalAttendeeEmails: [], optionalExternalAttendeeEmails: ["opt@ext.test"] },
+      ["org-1"],
+      "org-1",
+    ),
+    true,
+  );
+  assert.equal(
+    hasMeetingOtherAttendees(
+      { externalAttendeeEmails: [], optionalExternalAttendeeEmails: [] },
+      ["org-1", "user-2"],
+      "org-1",
+    ),
+    true,
+  );
 });

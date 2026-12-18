@@ -266,6 +266,18 @@
         line-height: 1.5;
         margin-bottom: 14px;
       }
+      .empty-actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+      }
+      .empty-note {
+        margin-top: 10px;
+        font-size: 11px;
+        color: var(--lsm-text-muted);
+      }
       .preset-bar {
         padding: 10px 20px;
         border-top: 1px solid var(--lsm-border);
@@ -617,24 +629,50 @@
         grid.replaceChildren();
         if (!filtered.length) {
           const box = $el("div", "empty-state");
-          const prefix = window.__pickerError
-            ? `Система ограничила захват экрана (${window.__pickerError}). `
-            : "";
+          const isMac = window.__pickerPlatform === "darwin";
+          const desc = window.__pickerError
+            ? window.__pickerError
+            : isMac
+              ? "Разрешите LSM.Comms доступ к записи экрана в Системных настройках macOS и перезапустите приложение."
+              : "Разрешите LSM.Comms доступ к записи экрана в Системных настройках и повторите попытку.";
           box.append(
             $el("div", "empty-title", "Нет доступных источников экрана"),
-            $el(
-              "div",
-              "empty-desc",
-              prefix +
-                "Разрешите LSM.Comms доступ к записи экрана в Системных настройках и повторите попытку.",
-            ),
+            $el("div", "empty-desc", desc),
           );
-          if (window.__pickerPlatform === "darwin") {
-            const sysBtn = $el("button", "primary", "Открыть настройки macOS");
+          if (isMac) {
+            const actions = $el("div", "empty-actions");
+            const note = $el(
+              "div",
+              "empty-note",
+              "После включения переключателя в macOS нажмите «Перезапустить LSM.Comms».",
+            );
+            const resetBtn = $el("button", "primary", "Обновить доступ");
+            resetBtn.type = "button";
+            resetBtn.id = "resetPermBtn";
+            resetBtn.onclick = async () => {
+              resetBtn.disabled = true;
+              resetBtn.textContent = "Сброс и запрос…";
+              try {
+                const res = await window.lsmScreenPicker.resetPermission?.();
+                note.textContent = res?.ok
+                  ? "Старое разрешение сброшено. Включите LSM.Comms в Системных настройках macOS и нажмите «Перезапустить LSM.Comms»."
+                  : res?.error ||
+                    "Откройте Системные настройки macOS, удалите LSM.Comms кнопкой «−», добавьте заново и перезапустите приложение.";
+              } finally {
+                resetBtn.disabled = false;
+                resetBtn.textContent = "Обновить доступ";
+              }
+            };
+            const sysBtn = $el("button", "secondary", "Открыть настройки macOS");
             sysBtn.type = "button";
             sysBtn.id = "sysSettingsBtn";
             sysBtn.onclick = () => window.lsmScreenPicker.openSystemSettings();
-            box.appendChild(sysBtn);
+            const relaunchBtn = $el("button", "secondary", "Перезапустить LSM.Comms");
+            relaunchBtn.type = "button";
+            relaunchBtn.id = "relaunchBtn";
+            relaunchBtn.onclick = () => window.lsmScreenPicker.relaunchApp?.();
+            actions.append(resetBtn, sysBtn, relaunchBtn);
+            box.append(actions, note);
           }
           return grid.appendChild(box);
         }

@@ -40,6 +40,7 @@ import type { ActiveCallState, IncomingCallPayload, MeetingSummary, PublicUser }
 import { checkForMobileUpdate, type MobileUpdateCheckResult } from "../updater";
 import type { ShowToastFn } from "./appSocketHandlers";
 import { emitPendingWhiteboardSlug } from "./mobileWhiteboardNav";
+import { routeNotificationTapData } from "./notificationTapHandler";
 
 try {
   Notifications.setNotificationHandler({
@@ -274,41 +275,17 @@ export function useWorkspaceAuth(p: {
       if (reqId) handledIds.add(reqId);
       const data = res.notification.request.content.data as Record<string, unknown> | undefined;
       if (!data) return;
-      if (typeof data.callId === "string") {
-        const rawAction = data.callAction;
-        const action = rawAction === "accept" || rawAction === "decline" ? rawAction : undefined;
-        if (!action && pRef.current.activeCallRef.current?.directCallId === data.callId) {
-          pRef.current.setIsCallMinimized(false);
-        } else {
-          setPendingOpenCall({ callId: data.callId, action });
-        }
-        return;
-      }
-      if (typeof data.conversationId === "string") {
-        const msgId = typeof data.messageId === "string" ? data.messageId : undefined;
-        pRef.current.openConversationFromOutside(data.conversationId, msgId);
-        return;
-      }
-      if (data.openSection === "mail" || data.type === "new_mail") {
-        if (pRef.current.activeCallRef.current) pRef.current.setIsCallMinimized(true);
-        pRef.current.navigateTab("mail");
-        return;
-      }
-      if (typeof data.slug === "string") {
-        setPendingMeetingSlug(data.slug);
-        return;
-      }
-      if (typeof data.meetingId === "string") {
-        if (pRef.current.activeCallRef.current?.session.meeting.id === data.meetingId) {
-          pRef.current.setIsCallMinimized(false);
-        } else {
-          pRef.current.onOpenPreJoin({ meetingId: data.meetingId });
-        }
-        return;
-      }
-      if (typeof data.url === "string" && data.url.trim()) {
-        applyIncomingUrl(data.url);
-      }
+      routeNotificationTapData(data, {
+        getActiveCall: () => pRef.current.activeCallRef.current,
+        setIsCallMinimized: (v) => pRef.current.setIsCallMinimized(v),
+        setPendingOpenCall,
+        setPendingMeetingSlug,
+        openConversationFromOutside: (cId, mId) =>
+          pRef.current.openConversationFromOutside(cId, mId),
+        navigateTab: (tab) => pRef.current.navigateTab(tab),
+        onOpenPreJoin: (opts) => pRef.current.onOpenPreJoin(opts),
+        applyIncomingUrl,
+      });
     };
 
     void Notifications.getLastNotificationResponseAsync()

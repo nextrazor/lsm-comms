@@ -35,6 +35,8 @@ export interface OrganizedMeetingsList {
   activeNow: MeetingListEntry[];
   plannedToday: MeetingListEntry[];
   upcoming: MeetingListEntry[];
+  /** ISO timestamp of the calendar day represented by `upcoming`, or `null` when empty or multi-day (e.g. during search). */
+  upcomingDayIso: string | null;
   recurringPool: MeetingListEntry[];
   recentPast: MeetingListEntry[];
   totalVisibleCount: number;
@@ -134,6 +136,14 @@ export function shouldShowInMeetingsList(
     return false;
   }
   return true;
+}
+
+function getZonedDayKey(iso: string | null | undefined, tz: string): string | null {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (!Number.isFinite(d.getTime())) return null;
+  const p = getZonedParts(d, tz);
+  return `${p.year}-${p.month}-${p.day}`;
 }
 
 function getZonedDayBoundsMs(
@@ -266,12 +276,10 @@ export function organizeMeetingsList(
   const upcoming: MeetingListEntry[] = [];
   const recurringPool: MeetingListEntry[] = [];
   const recentPast: MeetingListEntry[] = [];
-  const visibleIds = new Set<string>();
 
   for (const meeting of meetings) {
     if (!shouldShowInMeetingsList(meeting)) continue;
     if (!matchesSearch(meeting, normQuery)) continue;
-    visibleIds.add(meeting.id);
 
     const dur = Math.max(5, meeting.durationMinutes || 60);
     const recurring = isRecurringMeeting(meeting);
@@ -405,8 +413,6 @@ export function organizeMeetingsList(
       // Stale un-ended past scheduled meeting: treat as past (and hide empty 1-1 without artifacts).
       if (!(isOneOnOneColleagueMeeting(meeting) && !hasMeetingArtifacts(meeting))) {
         recentPast.push(entry);
-      } else {
-        visibleIds.delete(meeting.id);
       }
     } else if (
       (startMs >= todayStartMs && startMs < todayEndMs) ||
@@ -435,6 +441,25 @@ export function organizeMeetingsList(
     return aMs - bMs;
   });
 
+  // Outside search, cap `upcoming` to the next calendar day that has meetings.
+  let finalUpcoming = upcoming;
+  let upcomingDayIso: string | null = null;
+  if (upcoming.length > 0) {
+    const firstIso = upcoming[0]?.effectiveStartAt ?? null;
+    const firstDayKey = getZonedDayKey(firstIso, tz);
+    if (!normQuery && firstDayKey) {
+      finalUpcoming = upcoming.filter(
+        (e) => getZonedDayKey(e.effectiveStartAt, tz) === firstDayKey,
+      );
+      upcomingDayIso = firstIso;
+    } else if (firstDayKey) {
+      const allSameDay = upcoming.every(
+        (e) => getZonedDayKey(e.effectiveStartAt, tz) === firstDayKey,
+      );
+      upcomingDayIso = allSameDay ? firstIso : null;
+    }
+  }
+
   recurringPool.sort((a, b) => {
     const aMs = a.effectiveStartAt ? Date.parse(a.effectiveStartAt) : Number.POSITIVE_INFINITY;
     const bMs = b.effectiveStartAt ? Date.parse(b.effectiveStartAt) : Number.POSITIVE_INFINITY;
@@ -444,93 +469,28 @@ export function organizeMeetingsList(
 
   recentPast.sort((a, b) => getPastSortKeyMs(b.meeting) - getPastSortKeyMs(a.meeting));
 
+  const visibleIds = new Set<string>();
+  for (const e of activeNow) visibleIds.add(e.meeting.id);
+  for (const e of plannedToday) visibleIds.add(e.meeting.id);
+  for (const e of finalUpcoming) visibleIds.add(e.meeting.id);
+  for (const e of recurringPool) visibleIds.add(e.meeting.id);
+  for (const e of recentPast) visibleIds.add(e.meeting.id);
+
   return {
     activeNow,
     plannedToday,
-    upcoming,
+    upcoming: finalUpcoming,
+    upcomingDayIso,
     recurringPool,
     recentPast,
     totalVisibleCount: visibleIds.size,
   };
 }
 
-export function formatMeetingTimeHM(
-  iso: string | null | undefined,
-  timezone?: string | null,
-): string {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  if (!Number.isFinite(d.getTime())) return "—";
-  const tz = normalizeTimezone(timezone ?? getFallbackTimezone());
-  try {
-    return new Intl.DateTimeFormat("ru-RU", {
-      hour: "2-digit",
-      minute: "2-digit",
-      hourCycle: "h23",
-      timeZone: tz,
-    }).format(d);
-  } catch {
-    return d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
-  }
-}
-
-export function formatMeetingRelativeDay(
-  iso: string | null | undefined,
-  nowMs: number = Date.now(),
-  timezone?: string | null,
-): string {
-  if (!iso) return "";
-  const d = new Date(iso);
-  if (!Number.isFinite(d.getTime())) return "";
-  const tz = normalizeTimezone(timezone ?? getFallbackTimezone());
-  const target = getZonedParts(d, tz);
-  const now = getZonedParts(new Date(nowMs), tz);
-  const dayDiff = Math.round(
-    (Date.UTC(target.year, target.month - 1, target.day) -
-      Date.UTC(now.year, now.month - 1, now.day)) /
-      86_400_000,
-  );
-  if (dayDiff === 0) return "Сегодня";
-  if (dayDiff === 1) return "Завтра";
-  if (dayDiff === -1) return "Вчера";
-  try {
-    const sameYear = target.year === now.year;
-    return new Intl.DateTimeFormat("ru-RU", {
-      day: "numeric",
-      month: "short",
-      ...(sameYear ? {} : { year: "numeric" }),
-      timeZone: tz,
-    })
-      .format(d)
-      .replace(/\.$/, "");
-  } catch {
-    return d.toLocaleDateString("ru-RU", { day: "2-digit", month: "2-digit" });
-  }
-}
-
-export function formatMeetingCountdownLabel(
-  entry: Pick<MeetingListEntry, "isLiveNow" | "isOpenForJoin" | "minutesUntilStart">,
-): string | null {
-  if (entry.isLiveNow) return "Идёт";
-  const mins = entry.minutesUntilStart;
-  if (mins === null) return null;
-  if (mins <= 0) return null;
-  if (mins < 60) return `Через ${mins} мин`;
-  const hrs = Math.floor(mins / 60);
-  const rem = mins % 60;
-  if (hrs <= 6) return rem >= 10 ? `Через ${hrs} ч ${rem} м` : `Через ${hrs} ч`;
-  return null;
-}
-
-export function formatCallDurationShort(durationSec: number | null | undefined): string {
-  if (typeof durationSec !== "number" || !Number.isFinite(durationSec) || durationSec < 0) {
-    return "";
-  }
-  const sec = Math.round(durationSec);
-  if (sec < 60) return `${sec} сек`;
-  const mins = Math.floor(sec / 60);
-  if (mins < 60) return `${mins} мин`;
-  const hrs = Math.floor(mins / 60);
-  const remMin = mins % 60;
-  return remMin > 0 ? `${hrs} ч ${remMin} мин` : `${hrs} ч`;
-}
+export {
+  formatCallDurationShort,
+  formatMeetingCountdownLabel,
+  formatMeetingRelativeDay,
+  formatMeetingTimeHM,
+  formatUpcomingMeetingsTitle,
+} from "./meetings-list-format.js";

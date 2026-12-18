@@ -28,14 +28,18 @@ import {
   buildWhiteboardDetailDto,
   listMeetingWhiteboardsForAuth,
 } from "../services/whiteboard-queries.js";
-import { evictWhiteboardCache, getLiveWhiteboardSnapshot } from "../services/whiteboard-state.js";
+import {
+  evictWhiteboardCache,
+  flushWhiteboardNow,
+  getLiveWhiteboardSnapshot,
+} from "../services/whiteboard-state.js";
 
 const generateBoardSlug = () => `wb-${randomBytes(5).toString("hex")}`;
 
 async function loadBoardOrThrow(rawId: string): Promise<WhiteboardRow> {
   const id = assertUuid(rawId, 404, "Доска не найдена");
   const [board] = await db.select().from(whiteboards).where(eq(whiteboards.id, id)).limit(1);
-  if (!board) throw new HttpError(404, "Доска не найдена");
+  if (!board || board.deletedAt) throw new HttpError(404, "Доска не найдена");
   return board;
 }
 
@@ -316,33 +320,71 @@ export async function registerWhiteboardMeetingRoutes(app: FastifyInstance): Pro
       throw new HttpError(403, "Убирать доску со встречи могут только ведущие или владелец");
     }
 
-    await db
-      .delete(meetingWhiteboards)
-      .where(
-        and(
-          eq(meetingWhiteboards.callSessionId, meetingId),
-          eq(meetingWhiteboards.whiteboardId, boardId),
-          breakoutRoomId === null
-            ? isNull(meetingWhiteboards.breakoutRoomId)
-            : eq(meetingWhiteboards.breakoutRoomId, breakoutRoomId),
-        ),
-      );
+    let trashedBoardId: string | null = null;
+    let detachedStandalone = false;
 
-    if (board.scope !== "standalone") {
-      const remaining = await db
+    if (board.scope === "meeting") {
+      const allLinks = await db
         .select({ id: meetingWhiteboards.id })
         .from(meetingWhiteboards)
-        .where(eq(meetingWhiteboards.whiteboardId, board.id))
-        .limit(1);
-      if (remaining.length === 0) {
-        const files = await db
-          .select({ s3Key: whiteboardFiles.s3Key })
-          .from(whiteboardFiles)
-          .where(eq(whiteboardFiles.whiteboardId, board.id));
+        .where(eq(meetingWhiteboards.whiteboardId, board.id));
+      if (allLinks.length <= 1) {
+        await flushWhiteboardNow(board.id);
         evictWhiteboardCache(board.id);
-        await db.delete(whiteboards).where(eq(whiteboards.id, board.id));
-        for (const f of files) void deleteObjectFromS3(f.s3Key).catch(() => {});
+        const now = new Date();
+        await db
+          .update(whiteboards)
+          .set({ deletedAt: now, deletedById: auth.sub, updatedAt: now })
+          .where(eq(whiteboards.id, board.id));
+        await db
+          .update(meetingWhiteboards)
+          .set({ isActiveOnStage: false })
+          .where(eq(meetingWhiteboards.whiteboardId, board.id));
         getSocketServer()?.to(`wb:${board.id}`).emit("whiteboard:deleted", { boardId: board.id });
+        trashedBoardId = board.id;
+      } else {
+        await db
+          .delete(meetingWhiteboards)
+          .where(
+            and(
+              eq(meetingWhiteboards.callSessionId, meetingId),
+              eq(meetingWhiteboards.whiteboardId, boardId),
+              breakoutRoomId === null
+                ? isNull(meetingWhiteboards.breakoutRoomId)
+                : eq(meetingWhiteboards.breakoutRoomId, breakoutRoomId),
+            ),
+          );
+      }
+    } else {
+      await db
+        .delete(meetingWhiteboards)
+        .where(
+          and(
+            eq(meetingWhiteboards.callSessionId, meetingId),
+            eq(meetingWhiteboards.whiteboardId, boardId),
+            breakoutRoomId === null
+              ? isNull(meetingWhiteboards.breakoutRoomId)
+              : eq(meetingWhiteboards.breakoutRoomId, breakoutRoomId),
+          ),
+        );
+      if (board.scope === "standalone") {
+        detachedStandalone = true;
+      } else {
+        const remaining = await db
+          .select({ id: meetingWhiteboards.id })
+          .from(meetingWhiteboards)
+          .where(eq(meetingWhiteboards.whiteboardId, board.id))
+          .limit(1);
+        if (remaining.length === 0) {
+          const files = await db
+            .select({ s3Key: whiteboardFiles.s3Key })
+            .from(whiteboardFiles)
+            .where(eq(whiteboardFiles.whiteboardId, board.id));
+          evictWhiteboardCache(board.id);
+          await db.delete(whiteboards).where(eq(whiteboards.id, board.id));
+          for (const f of files) void deleteObjectFromS3(f.s3Key).catch(() => {});
+          getSocketServer()?.to(`wb:${board.id}`).emit("whiteboard:deleted", { boardId: board.id });
+        }
       }
     }
 
@@ -371,6 +413,8 @@ export async function registerWhiteboardMeetingRoutes(app: FastifyInstance): Pro
 
     return {
       ok: true,
+      trashedBoardId,
+      detachedStandalone,
       whiteboards: listRes.whiteboards,
       activeWhiteboardId: listRes.activeWhiteboardId,
     };
@@ -408,10 +452,12 @@ export async function registerWhiteboardMeetingRoutes(app: FastifyInstance): Pro
     const [activeLink] = await db
       .select({ whiteboardId: meetingWhiteboards.whiteboardId })
       .from(meetingWhiteboards)
+      .innerJoin(whiteboards, eq(meetingWhiteboards.whiteboardId, whiteboards.id))
       .where(
         and(
           eq(meetingWhiteboards.callSessionId, meeting.id),
           isNull(meetingWhiteboards.breakoutRoomId),
+          isNull(whiteboards.deletedAt),
           eq(meetingWhiteboards.isActiveOnStage, true),
         ),
       )

@@ -91,8 +91,9 @@ function useWorkspacePushLinks(opts: {
         if (cur.hasActiveCall) cur.setIsCallMinimized(true);
         const meetingId = params.get("meetingId") || undefined;
         const externalEventId = params.get("externalEventId") || undefined;
+        const startAt = params.get("startAt") || undefined;
         if (cur.onOpenCalendarFromNotification) {
-          cur.onOpenCalendarFromNotification({ meetingId, externalEventId });
+          cur.onOpenCalendarFromNotification({ meetingId, externalEventId, startAt });
         } else {
           cur.setActiveNav("calendar");
           cur.setMobileDetailOpen(false);
@@ -409,19 +410,24 @@ function useDesktopDeviceSync(opts: {
           callId,
           ...(convId ? { conversationId: convId } : {}),
         });
-      } else if (meetingId) {
-        void optsRef.current.onJoinMeetingById(meetingId);
       } else if (
         (openSection === "calendar" || externalEventId || ewsItemId) &&
         optsRef.current.userRole !== "guest"
       ) {
         if (optsRef.current.hasActiveCall) optsRef.current.setIsCallMinimized(true);
         if (optsRef.current.onOpenCalendarFromNotification) {
-          optsRef.current.onOpenCalendarFromNotification({ externalEventId, ewsItemId, startAt });
+          optsRef.current.onOpenCalendarFromNotification({
+            meetingId,
+            externalEventId,
+            ewsItemId,
+            startAt,
+          });
         } else {
           optsRef.current.setActiveNav("calendar");
           optsRef.current.setMobileDetailOpen(false);
         }
+      } else if (meetingId) {
+        void optsRef.current.onJoinMeetingById(meetingId);
       } else if (convId) {
         optsRef.current.onOpenConversation(convId);
       } else if (openSection === "mail" && optsRef.current.userRole !== "guest") {

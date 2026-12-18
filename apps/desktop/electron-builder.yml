@@ -34,6 +34,7 @@ mac:
     NSCameraUsageDescription: LSM.Comms использует камеру для видеоконференций и звонков.
     NSMicrophoneUsageDescription: LSM.Comms использует микрофон для аудиосвязи во встречах и голосовых сообщений.
     NSScreenCaptureUsageDescription: LSM.Comms требует доступ к экрану для демонстрации экрана во время встреч.
+    NSAudioCaptureUsageDescription: LSM.Comms использует запись системного звука для передачи звука экрана во время встреч.
     NSUserNotificationAlertStyle: alert
     NSAppSleepDisabled: true
 dmg:

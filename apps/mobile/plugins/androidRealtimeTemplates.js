@@ -365,7 +365,7 @@ class LsmRealtimeService : Service() {
 
       val channelId = when (type) {
         "new_mail", "mail" -> MAIL_CHANNEL_ID
-        "meeting_reminder", "meeting_created" -> MEETINGS_CHANNEL_ID
+        "meeting_reminder", "meeting_created", "meeting_rescheduled" -> MEETINGS_CHANNEL_ID
         else -> MSG_CHANNEL_ID
       }
       val deepUri = buildDeepLinkUri(url)

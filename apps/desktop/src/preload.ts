@@ -67,6 +67,8 @@ contextBridge.exposeInMainWorld("lsmDesktop", {
     ipcRenderer.invoke("desktop:request-os-media-access", kind),
   openOsSettings: (section: "notifications" | "microphone" | "camera" | "screen") =>
     ipcRenderer.invoke("desktop:open-os-settings", section),
+  resetOsScreenPermission: () => ipcRenderer.invoke("desktop:reset-os-screen-permission"),
+  relaunchApp: () => ipcRenderer.invoke("desktop:relaunch-app"),
   openServerSettings: () => ipcRenderer.send("desktop:open-server-settings"),
   checkForUpdates: (opts?: { silent?: boolean }): Promise<unknown> =>
     ipcRenderer.invoke(

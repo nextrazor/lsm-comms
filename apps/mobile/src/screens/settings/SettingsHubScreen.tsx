@@ -1,6 +1,16 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
-import { useEffect, useState } from "react";
-import { Alert, Pressable, ScrollView, Text, View } from "react-native";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  AccessibilityInfo,
+  Alert,
+  Animated,
+  Easing,
+  type LayoutChangeEvent,
+  Pressable,
+  ScrollView,
+  Text,
+  View,
+} from "react-native";
 import { MobileUserAvatar } from "../../components/MobileUserAvatar";
 import { UpdateBanner } from "../../components/UpdateBanner";
 import { UpdateModal } from "../../components/UpdateModal";
@@ -8,6 +18,7 @@ import { normalizeServerUrl } from "../../storage";
 import { useAppTheme } from "../../theme";
 import type { ExchangeAccountDTO, PublicUser } from "../../types";
 import { Badge, Btn, Card, createThemedStyles, FormField, SectionHeader } from "../../ui";
+import { hapticSelection } from "../../ui/haptics";
 import { getAppVersionInfo, type MobileUpdateCheckResult } from "../../updater";
 import { AdminPanelScreen } from "../admin/AdminPanelScreen";
 import { AudioVideoSettingsTab } from "./AudioVideoSettingsTab";
@@ -66,10 +77,136 @@ export function SettingsHubScreen({
   const [modalOpen, setModalOpen] = useState(false);
   const [updateStatusMsg, setUpdateStatusMsg] = useState<string | null>(null);
   const [adminOpen, setAdminOpen] = useState(false);
+  const [sliderMeasured, setSliderMeasured] = useState(false);
+  const reduceMotionRef = useRef(false);
+  const tabsScrollRef = useRef<ScrollView | null>(null);
+  const tabLayoutsRef = useRef<Partial<Record<SettingsTabKey, { x: number; width: number }>>>({});
+  const sliderInitializedRef = useRef(false);
+  const sliderLeft = useRef(new Animated.Value(0)).current;
+  const sliderWidth = useRef(new Animated.Value(0)).current;
+  const panelOpacity = useRef(new Animated.Value(1)).current;
+  const panelTranslateX = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
-    setTab(isGuest && initialTab === "exchange" ? "profile" : initialTab);
-  }, [initialTab, isGuest]);
+    void AccessibilityInfo.isReduceMotionEnabled()
+      .then((enabled) => {
+        reduceMotionRef.current = enabled;
+      })
+      .catch(() => {});
+  }, []);
+
+  const tabOptions = useMemo<Array<{ id: SettingsTabKey; label: string }>>(
+    () =>
+      isGuest
+        ? [
+            { id: "profile", label: "Профиль" },
+            { id: "av", label: "Аудио/Видео" },
+            { id: "notifications", label: "Уведомления" },
+          ]
+        : [
+            { id: "profile", label: "Профиль" },
+            { id: "av", label: "Аудио/Видео" },
+            { id: "notifications", label: "Уведомления" },
+            { id: "exchange", label: "Exchange" },
+          ],
+    [isGuest],
+  );
+
+  const syncSliderToTab = useCallback(
+    (target: SettingsTabKey, animate: boolean) => {
+      const rect = tabLayoutsRef.current[target];
+      if (!rect) return;
+      if (!animate || !sliderInitializedRef.current || reduceMotionRef.current) {
+        sliderLeft.setValue(rect.x);
+        sliderWidth.setValue(rect.width);
+        sliderInitializedRef.current = true;
+        setSliderMeasured(true);
+        return;
+      }
+      Animated.parallel([
+        Animated.timing(sliderLeft, {
+          toValue: rect.x,
+          duration: 240,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: false,
+        }),
+        Animated.timing(sliderWidth, {
+          toValue: rect.width,
+          duration: 240,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: false,
+        }),
+      ]).start();
+    },
+    [sliderLeft, sliderWidth],
+  );
+
+  const animatePanelTransition = useCallback(
+    (direction: 1 | -1) => {
+      if (reduceMotionRef.current) {
+        panelOpacity.setValue(1);
+        panelTranslateX.setValue(0);
+        return;
+      }
+      panelOpacity.stopAnimation();
+      panelTranslateX.stopAnimation();
+      panelOpacity.setValue(0);
+      panelTranslateX.setValue(direction * 22);
+      Animated.parallel([
+        Animated.timing(panelOpacity, {
+          toValue: 1,
+          duration: 200,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+        }),
+        Animated.timing(panelTranslateX, {
+          toValue: 0,
+          duration: 240,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+        }),
+      ]).start();
+    },
+    [panelOpacity, panelTranslateX],
+  );
+
+  const handleSelectTab = useCallback(
+    (next: SettingsTabKey) => {
+      if (next === tab) return;
+      const prevIdx = tabOptions.findIndex((opt) => opt.id === tab);
+      const nextIdx = tabOptions.findIndex((opt) => opt.id === next);
+      const direction: 1 | -1 = nextIdx >= prevIdx ? 1 : -1;
+      hapticSelection();
+      setTab(next);
+      syncSliderToTab(next, true);
+      animatePanelTransition(direction);
+      const rect = tabLayoutsRef.current[next];
+      if (rect) {
+        tabsScrollRef.current?.scrollTo({
+          x: Math.max(0, rect.x - 16),
+          animated: !reduceMotionRef.current,
+        });
+      }
+    },
+    [tab, tabOptions, syncSliderToTab, animatePanelTransition],
+  );
+
+  const handleTabLayout = useCallback(
+    (id: SettingsTabKey, e: LayoutChangeEvent) => {
+      const { x, width } = e.nativeEvent.layout;
+      tabLayoutsRef.current[id] = { x, width };
+      if (id === tab) {
+        syncSliderToTab(id, sliderInitializedRef.current);
+      }
+    },
+    [tab, syncSliderToTab],
+  );
+
+  useEffect(() => {
+    const resolved: SettingsTabKey = isGuest && initialTab === "exchange" ? "profile" : initialTab;
+    setTab(resolved);
+    syncSliderToTab(resolved, false);
+  }, [initialTab, isGuest, syncSliderToTab]);
 
   useEffect(() => {
     if (updateCheck !== undefined) setUpdateResult(updateCheck);
@@ -86,8 +223,11 @@ export function SettingsHubScreen({
   }, []);
 
   useEffect(() => {
-    if (isGuest && tab === "exchange") setTab("profile");
-  }, [isGuest, tab]);
+    if (isGuest && tab === "exchange") {
+      setTab("profile");
+      syncSliderToTab("profile", false);
+    }
+  }, [isGuest, tab, syncSliderToTab]);
 
   const handleApplyServerUrl = async () => {
     const normalized = normalizeServerUrl(urlInput);
@@ -125,19 +265,6 @@ export function SettingsHubScreen({
       { text: "Выйти", style: "destructive", onPress: onLogout },
     ]);
   };
-
-  const tabOptions: Array<{ id: SettingsTabKey; label: string }> = isGuest
-    ? [
-        { id: "profile", label: "Профиль" },
-        { id: "av", label: "Аудио/Видео" },
-        { id: "notifications", label: "Уведомления" },
-      ]
-    : [
-        { id: "profile", label: "Профиль" },
-        { id: "av", label: "Аудио/Видео" },
-        { id: "notifications", label: "Уведомления" },
-        { id: "exchange", label: "Exchange" },
-      ];
 
   return (
     <View style={s.root}>
@@ -195,11 +322,18 @@ export function SettingsHubScreen({
         ) : null}
 
         <ScrollView
+          ref={tabsScrollRef}
           horizontal
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={s.tabsScroll}
           style={s.tabsOuter}
         >
+          {sliderMeasured ? (
+            <Animated.View
+              pointerEvents="none"
+              style={[s.tabSlider, { left: sliderLeft, width: sliderWidth }]}
+            />
+          ) : null}
           {tabOptions.map((opt) => {
             const active = tab === opt.id;
             return (
@@ -207,8 +341,9 @@ export function SettingsHubScreen({
                 key={opt.id}
                 accessibilityRole="tab"
                 accessibilityState={{ selected: active }}
-                onPress={() => setTab(opt.id)}
-                style={[s.tabPill, active && s.tabPillActive]}
+                onLayout={(e) => handleTabLayout(opt.id, e)}
+                onPress={() => handleSelectTab(opt.id)}
+                style={[s.tabPill, active && !sliderMeasured && s.tabPillActive]}
               >
                 <Text style={[s.tabPillTxt, active && s.tabPillTxtActive]} numberOfLines={1}>
                   {opt.label}
@@ -218,29 +353,36 @@ export function SettingsHubScreen({
           })}
         </ScrollView>
 
-        {tab === "profile" ? (
-          <ProfileSettingsTab
-            serverUrl={serverUrl}
-            token={token}
-            user={user}
-            onUserUpdated={onUserUpdated}
-          />
-        ) : tab === "av" ? (
-          <AudioVideoSettingsTab serverUrl={serverUrl} user={user} />
-        ) : tab === "notifications" ? (
-          <NotificationSettingsTab
-            serverUrl={serverUrl}
-            token={token}
-            user={user}
-            appVersionLabel={appVersionLabel}
-          />
-        ) : (
-          <ExchangeSettingsTab
-            serverUrl={serverUrl}
-            token={token}
-            onAccountUpdated={onExchangeAccountUpdated}
-          />
-        )}
+        <Animated.View
+          style={{
+            opacity: panelOpacity,
+            transform: [{ translateX: panelTranslateX }],
+          }}
+        >
+          {tab === "profile" ? (
+            <ProfileSettingsTab
+              serverUrl={serverUrl}
+              token={token}
+              user={user}
+              onUserUpdated={onUserUpdated}
+            />
+          ) : tab === "av" ? (
+            <AudioVideoSettingsTab serverUrl={serverUrl} user={user} />
+          ) : tab === "notifications" ? (
+            <NotificationSettingsTab
+              serverUrl={serverUrl}
+              token={token}
+              user={user}
+              appVersionLabel={appVersionLabel}
+            />
+          ) : (
+            <ExchangeSettingsTab
+              serverUrl={serverUrl}
+              token={token}
+              onAccountUpdated={onExchangeAccountUpdated}
+            />
+          )}
+        </Animated.View>
 
         {user.role === "admin" ? (
           <Card>
@@ -351,13 +493,24 @@ const useStyles = createThemedStyles((colors) => ({
     backgroundColor: colors.surfaceAlt,
   },
   tabsScroll: {
+    position: "relative",
     flexGrow: 1,
     flexDirection: "row",
     alignItems: "center",
     padding: 3,
     gap: 2,
   },
+  tabSlider: {
+    position: "absolute",
+    top: 3,
+    bottom: 3,
+    borderRadius: 9,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.surfaceBorder,
+  },
   tabPill: {
+    zIndex: 1,
     flexGrow: 1,
     paddingHorizontal: 7,
     paddingVertical: 7,

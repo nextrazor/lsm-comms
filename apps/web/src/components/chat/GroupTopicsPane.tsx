@@ -33,6 +33,12 @@ import {
   ContextMenuSurface,
 } from "../ui/ContextMenuSurface";
 import { Button, Field, Input, Modal } from "../ui/Primitives";
+import { SidebarResizeHandle, useResizableSidebar } from "../ui/SidebarResizeHandle";
+import {
+  NAV_RAIL_COLLAPSED_WIDTH,
+  RESIZABLE_SIDEBARS,
+  SIDEBAR_MIN_MAIN_WIDTH,
+} from "../ui/sidebarWidth";
 
 export interface GroupTopicsPaneProps {
   variant: "pane" | "screen";
@@ -74,6 +80,11 @@ export function GroupTopicsPane(p: GroupTopicsPaneProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const isScreen = p.variant === "screen";
+  const paneResize = useResizableSidebar({
+    config: RESIZABLE_SIDEBARS.topics,
+    enabled: !isScreen,
+    reservedWidth: NAV_RAIL_COLLAPSED_WIDTH + 72 + SIDEBAR_MIN_MAIN_WIDTH,
+  });
   const { perms } = p;
   const canEdit = (t: ConversationTopicDTO) => canEditTopic(t, perms, p.currentUserId);
   const hasMenu = (t: ConversationTopicDTO) =>
@@ -104,10 +115,11 @@ export function GroupTopicsPane(p: GroupTopicsPaneProps) {
   return (
     <div
       data-testid={isScreen ? "group-topics-screen" : "group-topics-pane"}
+      style={paneResize.active ? { width: `${paneResize.width}px` } : undefined}
       className={
         isScreen
           ? "absolute inset-0 z-30 flex flex-col bg-canvas"
-          : "flex w-[260px] shrink-0 flex-col border-r border-line bg-surface"
+          : `relative flex shrink-0 flex-col border-r border-line bg-surface ${paneResize.active ? "" : "w-[260px]"}`
       }
     >
       <div className="flex h-[54px] shrink-0 items-center gap-2 border-b border-line px-2 sm:px-3">
@@ -361,6 +373,7 @@ export function GroupTopicsPane(p: GroupTopicsPaneProps) {
           </Button>
         </div>
       </Modal>
+      {!isScreen && <SidebarResizeHandle {...paneResize} />}
     </div>
   );
 }

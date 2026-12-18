@@ -145,7 +145,17 @@ export function useMeetingsDomain(opts: {
       setSelectedMeeting((prev) => {
         if (!prev) return primary;
         const fresh = mergedList.find((m) => m.id === prev.id);
-        if (fresh && (visibleIds.has(fresh.id) || pinned?.id === fresh.id)) return fresh;
+        const freshStartMs = fresh?.scheduledAt ? Date.parse(fresh.scheduledAt) : Number.NaN;
+        const isFutureScheduled = Boolean(
+          fresh &&
+            fresh.status !== "ended" &&
+            Number.isFinite(freshStartMs) &&
+            freshStartMs > Date.now() &&
+            shouldShowInMeetingsList(fresh),
+        );
+        if (fresh && (visibleIds.has(fresh.id) || pinned?.id === fresh.id || isFutureScheduled)) {
+          return fresh;
+        }
         if (pinned?.id === prev.id) pinnedMeetingRef.current = null;
         return primary;
       });

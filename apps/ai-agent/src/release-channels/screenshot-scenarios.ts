@@ -236,7 +236,9 @@ const COMMS_LIVE_SCENARIOS: readonly LiveUiScenario[] = [
     defaultCaption: "Настройки профиля и статуса LSM.Comms",
     description: "Модальное окно настроек: вкладка профиля, аватар, эмодзи-статус и описание.",
     steps: [
-      { action: "click", selector: '[data-testid="nav-settings-btn"]' },
+      { action: "click", selector: '[data-testid="rail-profile-btn"]' },
+      { action: "wait", ms: 250 },
+      { action: "click", selector: '[data-testid="open-profile-settings-btn"]' },
       { action: "wait", ms: 600 },
     ],
     verifySelector: '[data-testid="profile-save-btn"]',
@@ -248,7 +250,9 @@ const COMMS_LIVE_SCENARIOS: readonly LiveUiScenario[] = [
     description:
       "Вкладка «Аудио и видео» в настройках: выбор гарнитуры/микрофона/камеры, эффекты фона и качество видео.",
     steps: [
-      { action: "click", selector: '[data-testid="nav-settings-btn"]' },
+      { action: "click", selector: '[data-testid="rail-profile-btn"]' },
+      { action: "wait", ms: 250 },
+      { action: "click", selector: '[data-testid="open-profile-settings-btn"]' },
       { action: "wait", ms: 500 },
       { action: "click", selector: '[data-testid="settings-hub-tab-media"]' },
       { action: "wait", ms: 600 },
@@ -263,7 +267,9 @@ const COMMS_LIVE_SCENARIOS: readonly LiveUiScenario[] = [
     defaultCaption: "Настройки уведомлений и push LSM.Comms",
     description: "Вкладка «Уведомления» в настройках: звук, браузерные/десктоп push-уведомления.",
     steps: [
-      { action: "click", selector: '[data-testid="nav-settings-btn"]' },
+      { action: "click", selector: '[data-testid="rail-profile-btn"]' },
+      { action: "wait", ms: 250 },
+      { action: "click", selector: '[data-testid="open-profile-settings-btn"]' },
       { action: "wait", ms: 500 },
       { action: "click", selector: '[data-testid="settings-hub-tab-notifications"]' },
       { action: "wait", ms: 500 },
@@ -279,7 +285,9 @@ const COMMS_LIVE_SCENARIOS: readonly LiveUiScenario[] = [
     description:
       "Вкладка «Exchange» в настройках: подключение корпоративной почты, календаря и направления синхронизации.",
     steps: [
-      { action: "click", selector: '[data-testid="nav-settings-btn"]' },
+      { action: "click", selector: '[data-testid="rail-profile-btn"]' },
+      { action: "wait", ms: 250 },
+      { action: "click", selector: '[data-testid="open-profile-settings-btn"]' },
       { action: "wait", ms: 500 },
       { action: "click", selector: '[data-testid="settings-hub-tab-exchange"]' },
       { action: "wait", ms: 500 },
@@ -325,14 +333,23 @@ const COMMS_LIVE_SCENARIOS: readonly LiveUiScenario[] = [
     description:
       "Интерфейс LSM.Comms в светлой теме оформления (использовать только при изменениях темы/дизайна).",
     steps: [
-      { action: "click", selector: '[data-testid="toggle-theme-btn"]' },
-      { action: "wait", ms: 350 },
+      { action: "click", selector: '[data-testid="rail-profile-btn"]' },
+      { action: "wait", ms: 250 },
+      { action: "click", selector: '[data-testid="open-profile-settings-btn"]' },
+      { action: "wait", ms: 400 },
+      { action: "click", selector: '[data-testid="settings-theme-light"]' },
+      { action: "wait", ms: 300 },
+      {
+        action: "click",
+        selector: '[data-testid="profile-settings-modal"] [aria-label="Закрыть"]',
+      },
+      { action: "wait", ms: 300 },
       { action: "click", selector: '[data-testid="nav-tab-chats"]' },
       { action: "wait", ms: 350 },
       { action: "optional_click", selector: '[data-testid^="conv-item-"]' },
       { action: "wait", ms: 600 },
     ],
-    verifySelector: '[data-testid="toggle-theme-btn"]',
+    verifySelector: '[data-testid="desktop-nav-rail"]',
     filePatterns: [],
   },
 ];

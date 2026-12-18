@@ -3,6 +3,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { mobileApi } from "../api";
 import type { MobileSocket } from "../socket";
 
+import type { MeetingToastInput } from "./useMeetingSession";
+
 export function useMeetingWhiteboards({
   serverUrl,
   authToken,
@@ -20,7 +22,7 @@ export function useMeetingWhiteboards({
   breakoutRoomName: string | null;
   canModerate: boolean;
   socket: MobileSocket | null;
-  onToast?: (msg: string) => void;
+  onToast?: (toast: string | MeetingToastInput) => void;
 }) {
   const [boards, setBoards] = useState<WhiteboardSummaryDTO[]>([]);
   const [activeBoardId, setActiveBoardId] = useState<string | null>(null);
@@ -197,10 +199,15 @@ export function useMeetingWhiteboards({
   const deleteBoard = useCallback(
     async (boardId: string) => {
       if (!authToken || !meetingId) return;
+      const targetBoard = boardsRef.current.find((b) => b.id === boardId);
       try {
-        await mobileApi.removeMeetingWhiteboard(serverUrl, authToken, meetingId, boardId, {
-          breakoutRoomId,
-        });
+        const res = await mobileApi.removeMeetingWhiteboard(
+          serverUrl,
+          authToken,
+          meetingId,
+          boardId,
+          { breakoutRoomId },
+        );
         const next = boardsRef.current.filter((b) => b.id !== boardId);
         setBoards(next);
         if (activeBoardId === boardId) {
@@ -208,6 +215,43 @@ export function useMeetingWhiteboards({
           setActiveBoardId(fallback);
           if (!fallback) setStageOpen(false);
           if (canModerate) await syncStage(fallback);
+        }
+        const label = targetBoard?.title ? `«${targetBoard.title}»` : "";
+        if (res.trashedBoardId) {
+          const trashedId = res.trashedBoardId;
+          onToast?.({
+            title: `Доска ${label} перемещена в корзину`,
+            kind: "info",
+            actionLabel: "Отменить",
+            onAction: () => {
+              void mobileApi
+                .restoreWhiteboard(serverUrl, authToken, trashedId)
+                .then(() => refreshBoards())
+                .then(() => {
+                  onToast?.({ title: `Доска ${label} восстановлена`, kind: "success" });
+                })
+                .catch((e) => {
+                  onToast?.(e instanceof Error ? e.message : "Не удалось восстановить доску");
+                });
+            },
+          });
+        } else if (res.detachedStandalone) {
+          onToast?.({
+            title: `Доска ${label} убрана со встречи`,
+            kind: "info",
+            actionLabel: "Отменить",
+            onAction: () => {
+              void mobileApi
+                .createOrAttachMeetingWhiteboard(serverUrl, authToken, meetingId, {
+                  whiteboardId: boardId,
+                  breakoutRoomId,
+                })
+                .then(() => refreshBoards())
+                .catch((e) => {
+                  onToast?.(e instanceof Error ? e.message : "Не удалось вернуть доску");
+                });
+            },
+          });
         }
       } catch (e) {
         onToast?.(e instanceof Error ? e.message : "Не удалось удалить доску");
@@ -221,6 +265,7 @@ export function useMeetingWhiteboards({
       activeBoardId,
       canModerate,
       syncStage,
+      refreshBoards,
       onToast,
     ],
   );

@@ -12,7 +12,7 @@ import type { MeetingFormDraftInput } from "./components/meeting/MeetingFormModa
 import { MobileBottomNav, type MobileNavSection } from "./components/shell/MobileBottomNav";
 import { MobileTopHeader } from "./components/shell/MobileTopHeader";
 import { WorkspaceChatOverlay } from "./components/WorkspaceChatOverlay";
-import { WorkspaceTabBody } from "./components/WorkspaceTabBody";
+import { toInAppToastInput, WorkspaceTabBody } from "./components/WorkspaceTabBody";
 import { useAppSocket } from "./hooks/useAppSocket";
 import { BackPriority, useBackHandler, useRootBackHandler } from "./hooks/useBackHandler";
 import { useWorkspaceAuth } from "./hooks/useWorkspaceAuth";
@@ -404,7 +404,7 @@ function AppContent() {
                 onOpenMeetingForm={setMeetingFormState}
                 onOpenAiMeeting={() => setAiMeetingOpen(true)}
                 onOpenChatFromOutside={(cid) => openConversationFromOutside(cid)}
-                onShowToast={(title) => pushToast({ title, kind: "info" })}
+                onShowToast={(toast) => pushToast(toInAppToastInput(toast))}
                 onRefreshWorkspace={async () => {
                   if (auth.token) await domain.refreshWorkspace(auth.serverUrl, auth.token);
                 }}

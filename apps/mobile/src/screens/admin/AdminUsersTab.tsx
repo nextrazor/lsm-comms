@@ -1,3 +1,4 @@
+import Ionicons from "@expo/vector-icons/Ionicons";
 import { useCallback, useEffect, useState } from "react";
 import { ActivityIndicator, Alert, Modal, Pressable, Text, View } from "react-native";
 import { mobileApi } from "../../api";
@@ -31,6 +32,11 @@ const USER_ROLES: ReadonlyArray<{ id: AssignableRole; label: string }> = [
   { id: "employee", label: "Сотрудник" },
   { id: "guest", label: "Гость" },
 ];
+const SECURITY_NOTES: readonly string[] = [
+  "Блокировка пользователя сразу обрывает его HTTP/Socket.IO сессии.",
+  "В системе всегда остаётся минимум один активный администратор.",
+  "Все административные действия фиксируются в журнале аудита.",
+];
 const fmtMb = (bytes: number) => `${Math.round((bytes / (1024 * 1024)) * 10) / 10} МБ`;
 
 export function AdminUsersTab({
@@ -61,6 +67,7 @@ export function AdminUsersTab({
   const [newPassword, setNewPassword] = useState("");
   const [quotaTarget, setQuotaTarget] = useState<AdminUserDTO | null>(null);
   const [quotaDraft, setQuotaDraft] = useState("");
+  const [infoOpen, setInfoOpen] = useState(false);
 
   const loadUsers = useCallback(async () => {
     setLoading(true);
@@ -187,11 +194,24 @@ export function AdminUsersTab({
 
   return (
     <View style={s.root}>
-      <SearchBar
-        value={query}
-        onChangeText={setQuery}
-        placeholder="Поиск по имени, логину, email..."
-      />
+      <View style={s.searchRow}>
+        <View style={s.searchWrap}>
+          <SearchBar
+            value={query}
+            onChangeText={setQuery}
+            placeholder="Поиск по имени, логину, email..."
+          />
+        </View>
+        <Pressable
+          onPress={() => setInfoOpen(true)}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel="Безопасность и правила доступа"
+          style={s.infoBtn}
+        >
+          <Ionicons name="information-circle-outline" size={20} color={colors.textMuted} />
+        </Pressable>
+      </View>
       <ChipGroup options={ROLE_FILTERS} value={roleFilter} onChange={setRoleFilter} />
       <ChipGroup options={BLOCK_FILTERS} value={blockedFilter} onChange={setBlockedFilter} />
       {oidcEnabled ? (
@@ -409,12 +429,62 @@ export function AdminUsersTab({
           </Card>
         </View>
       </Modal>
+      <Modal
+        visible={infoOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setInfoOpen(false)}
+      >
+        <Pressable style={s.modalBg} onPress={() => setInfoOpen(false)}>
+          <Pressable onPress={(e) => e.stopPropagation()}>
+            <Card>
+              <View style={s.rowBetween}>
+                <View style={s.infoHeader}>
+                  <Ionicons name="shield-checkmark-outline" size={18} color={colors.violetText} />
+                  <Text style={s.name}>Безопасность и доступ</Text>
+                </View>
+                <Pressable
+                  onPress={() => setInfoOpen(false)}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel="Закрыть"
+                >
+                  <Ionicons name="close" size={18} color={colors.textMuted} />
+                </Pressable>
+              </View>
+              <View style={s.bulletList}>
+                {SECURITY_NOTES.map((note) => (
+                  <Text key={note} style={s.bulletTxt}>
+                    • {note}
+                  </Text>
+                ))}
+              </View>
+              <Btn label="Понятно" variant="secondary" onPress={() => setInfoOpen(false)} />
+            </Card>
+          </Pressable>
+        </Pressable>
+      </Modal>
     </View>
   );
 }
 
 const useStyles = createThemedStyles((colors) => ({
   root: { gap: 10 },
+  searchRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  searchWrap: { flex: 1 },
+  infoBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 10,
+    backgroundColor: colors.surfaceSubtle,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  infoHeader: { flexDirection: "row", alignItems: "center", gap: 8 },
+  bulletList: { gap: 6 },
+  bulletTxt: { color: colors.textMuted, fontSize: 12.5, lineHeight: 18 },
   center: { paddingVertical: 24, alignItems: "center" },
   rowBetween: {
     flexDirection: "row",

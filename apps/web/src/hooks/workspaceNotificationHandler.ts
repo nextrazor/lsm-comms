@@ -66,9 +66,12 @@ export function handleWorkspaceUserNotification(
     return;
   }
 
+  const isMeetingNotif = item.type === "meeting_invited" || item.type === "meeting_reminder";
+  const isMeetingRescheduled = item.type === "meeting_rescheduled";
+
   if (ctx.soundEnabledRef.current) {
     playToneProfile(
-      item.type === "meeting_invited" || item.type === "meeting_reminder"
+      isMeetingNotif || isMeetingRescheduled
         ? "invite"
         : item.type === "missed_call"
           ? "missed"
@@ -80,13 +83,26 @@ export function handleWorkspaceUserNotification(
     item.type === "missed_call" ||
     item.type === "meeting_deleted" ||
     item.type === "lobby_request" ||
-    item.type === "meeting_reminder"
+    item.type === "meeting_reminder" ||
+    isMeetingRescheduled
       ? "warning"
       : "info";
 
-  const isMeetingNotif = item.type === "meeting_invited" || item.type === "meeting_reminder";
   let action: WorkspaceToastItem["action"];
-  if (isMeetingNotif && meetingId) {
+  if (
+    isMeetingRescheduled &&
+    (meetingId || externalEventId || ewsItemId || p.source === "exchange")
+  ) {
+    if (ctx.onOpenCalendarFromNotification) {
+      action = {
+        label: "В календарь",
+        onClick: () =>
+          ctx.onOpenCalendarFromNotification?.({ meetingId, externalEventId, ewsItemId, startAt }),
+      };
+    } else if (meetingId) {
+      action = { label: "Войти во встречу", onClick: () => void ctx.onJoinMeetingById(meetingId) };
+    }
+  } else if (isMeetingNotif && meetingId) {
     action = { label: "Войти во встречу", onClick: () => void ctx.onJoinMeetingById(meetingId) };
   } else if (isMeetingNotif && (externalEventId || ewsItemId || p.source === "exchange")) {
     action = {
@@ -110,24 +126,37 @@ export function handleWorkspaceUserNotification(
     tone,
     title: item.title,
     message: item.body,
-    durationMs: isMeetingNotif || item.type === "lobby_request" ? 10_000 : 8000,
+    durationMs:
+      isMeetingNotif || isMeetingRescheduled || item.type === "lobby_request" ? 10_000 : 8000,
     action,
   });
 
-  if (isMeetingNotif || item.type === "missed_call" || item.type === "lobby_request") {
+  if (
+    isMeetingNotif ||
+    isMeetingRescheduled ||
+    item.type === "missed_call" ||
+    item.type === "lobby_request"
+  ) {
     void getDesktopBridge()?.notifyAlert?.({
       title: item.title,
       body: item.body,
       urgency: item.type === "missed_call" || item.type === "lobby_request" ? "critical" : "normal",
       force: false,
-      category: item.type === "missed_call" ? "calls" : isMeetingNotif ? "meetings" : "system",
+      category:
+        item.type === "missed_call"
+          ? "calls"
+          : isMeetingNotif || isMeetingRescheduled
+            ? "meetings"
+            : "system",
       deepLink: {
         type: item.type,
         ...(meetingId ? { meetingId } : {}),
         ...(externalEventId ? { externalEventId } : {}),
         ...(ewsItemId ? { ewsItemId } : {}),
         ...(startAt ? { startAt } : {}),
-        ...(isMeetingNotif && !meetingId ? { openSection: "calendar" } : {}),
+        ...(isMeetingRescheduled || (isMeetingNotif && !meetingId)
+          ? { openSection: "calendar" }
+          : {}),
         ...(convId ? { conversationId: convId } : {}),
         ...(callId ? { callId } : {}),
       },

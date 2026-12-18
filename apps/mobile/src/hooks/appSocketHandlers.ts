@@ -282,6 +282,7 @@ export function handleUserNotificationEvent(s: AppSocketBridge, item: UserNotifi
   }
 
   const isMeetingNotif = item.type === "meeting_invited" || item.type === "meeting_reminder";
+  const isMeetingRescheduled = item.type === "meeting_rescheduled";
   const isExchangeMeeting =
     payloadObj.source === "exchange" ||
     typeof payloadObj.externalEventId === "string" ||
@@ -292,7 +293,8 @@ export function handleUserNotificationEvent(s: AppSocketBridge, item: UserNotifi
       ? "error"
       : item.type === "meeting_deleted" ||
           item.type === "lobby_request" ||
-          item.type === "meeting_reminder"
+          item.type === "meeting_reminder" ||
+          isMeetingRescheduled
         ? "warning"
         : item.type === "meeting_invited"
           ? "success"
@@ -303,6 +305,13 @@ export function handleUserNotificationEvent(s: AppSocketBridge, item: UserNotifi
   if (item.type === "added_to_conversation" && convId) {
     actionLabel = "Открыть";
     onAction = () => s.openConversation(convId);
+  } else if (isMeetingRescheduled && (meetingId || slug || isExchangeMeeting)) {
+    actionLabel = "В календарь";
+    onAction = () => {
+      if (s.activeCallRef.current) s.setIsCallMinimized(true);
+      s.openCalendarFromNotification?.();
+    };
+    void playToneProfile("invite");
   } else if (isMeetingNotif && (slug || meetingId)) {
     actionLabel = "Присоединиться";
     onAction = () => s.openMeetingFromNotification(slug);

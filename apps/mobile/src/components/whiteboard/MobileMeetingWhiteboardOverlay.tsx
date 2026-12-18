@@ -1,6 +1,6 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
-import type { WhiteboardSummaryDTO } from "@lsm/shared/client";
-import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { WHITEBOARD_TRASH_RETENTION_DAYS, type WhiteboardSummaryDTO } from "@lsm/shared/client";
+import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { RADII, useAppTheme } from "../../theme";
 import { MobileWhiteboardWebView } from "./MobileWhiteboardWebView";
@@ -93,7 +93,28 @@ export function MobileMeetingWhiteboardOverlay({
                   </Text>
                 </Pressable>
                 {canModerate && boards.length > 1 ? (
-                  <Pressable onPress={() => onDeleteBoard(b.id)} hitSlop={8}>
+                  <Pressable
+                    onPress={() => {
+                      const isStandalone = b.scope === "standalone";
+                      Alert.alert(
+                        isStandalone ? "Убрать доску со встречи?" : "Удалить доску?",
+                        isStandalone
+                          ? `«${b.title}» будет откреплена от встречи и сохранится в разделе «Доски».`
+                          : b.scope === "meeting"
+                            ? `«${b.title}» будет перемещена в корзину на ${WHITEBOARD_TRASH_RETENTION_DAYS} дней.`
+                            : `«${b.title}» будет удалена.`,
+                        [
+                          { text: "Отмена", style: "cancel" },
+                          {
+                            text: isStandalone ? "Убрать" : "Удалить",
+                            style: "destructive",
+                            onPress: () => onDeleteBoard(b.id),
+                          },
+                        ],
+                      );
+                    }}
+                    hitSlop={8}
+                  >
                     <Ionicons name="close" size={14} color={colors.textDim} />
                   </Pressable>
                 ) : null}

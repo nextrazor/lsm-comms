@@ -3,7 +3,6 @@ import {
   AlertTriangle,
   Bell,
   BellOff,
-  BellRing,
   CalendarClock,
   CheckCircle2,
   Download,
@@ -33,8 +32,7 @@ import { AppHandoffSettingsRow } from "./AppHandoffSettingsRow";
 import { ConnectedDevicesSection } from "./ConnectedDevicesSection";
 import { DesktopNotificationSettingsSection } from "./DesktopNotificationSettingsSection";
 import { MeetingReminderSettingsSection } from "./MeetingReminderSettingsSection";
-import { Button, Modal, SectionCard } from "./ui/Primitives";
-import { type SettingsHubSection, SettingsTabBar } from "./ui/SettingsTabBar";
+import { Button, SectionCard } from "./ui/Primitives";
 
 export interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -75,25 +73,21 @@ const PREF_ROWS = [
 ] as const;
 
 export function NotificationSettingsModal({
-  open,
   onClose,
   token,
   soundEnabled,
   onToggleSound,
   deferredInstallPrompt,
   onTriggerInstallPrompt,
-  onSwitchSettingsTab,
-  showExchangeTab = true,
+  panelAnimClass = "",
 }: {
-  open: boolean;
   onClose: () => void;
   token: string;
   soundEnabled: boolean;
   onToggleSound: () => void;
   deferredInstallPrompt: BeforeInstallPromptEvent | null;
   onTriggerInstallPrompt: () => Promise<void>;
-  onSwitchSettingsTab?: (tab: SettingsHubSection) => void;
-  showExchangeTab?: boolean;
+  panelAnimClass?: string;
 }) {
   const [subscriptions, setSubscriptions] = useState<PushSubscriptionDTO[]>([]);
   const [devices, setDevices] = useState<DeviceTokenDTO[]>([]);
@@ -139,12 +133,9 @@ export function NotificationSettingsModal({
   }, [token, isDesktop]);
 
   useEffect(() => {
-    if (open) {
-      setStatusMessage(null);
-      void loadState();
-    }
-  }, [open, loadState]);
-  if (!open) return null;
+    setStatusMessage(null);
+    void loadState();
+  }, [loadState]);
 
   const currentSub = currentEndpoint
     ? (subscriptions.find((s) => s.endpoint === currentEndpoint) ?? null)
@@ -258,35 +249,10 @@ export function NotificationSettingsModal({
   };
 
   return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      size="xl"
-      className="sm:max-h-[min(calc(var(--lsm-vh,100dvh)-2rem),800px)]"
-      testId="notification-settings-modal"
-      ariaLabel="Уведомления и устройства"
-      title="Настройки"
-      subtitle={
-        isDesktop
-          ? "Звуки, системные уведомления Desktop и подключённые устройства"
-          : "Звуки, фоновые Web Push для звонков и мобильное приложение PWA"
-      }
-      icon={<BellRing className="h-4 w-4" />}
-      bodyClassName="!p-0 flex flex-1 min-h-0 flex-col overflow-hidden"
-      footer={
-        <div className="flex items-center justify-end">
-          <Button variant="secondary" size="md" onClick={onClose}>
-            Закрыть
-          </Button>
-        </div>
-      }
-    >
-      <SettingsTabBar
-        active="notifications"
-        onSelect={onSwitchSettingsTab}
-        showExchange={showExchangeTab}
-      />
-      <div className="lsm-scroll flex-1 min-h-0 space-y-3.5 overflow-y-auto p-3.5 sm:p-5">
+    <div className="flex flex-1 min-h-0 flex-col overflow-hidden">
+      <div
+        className={`lsm-scroll flex-1 min-h-0 space-y-3.5 overflow-y-auto p-3.5 sm:p-5 ${panelAnimClass}`}
+      >
         {error && (
           <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
             {error}
@@ -595,6 +561,13 @@ export function NotificationSettingsModal({
           onDeleteDevice={(dev) => void handleDeleteDevice(dev)}
         />
       </div>
-    </Modal>
+      <div className="border-t border-line bg-surface-subtle/60 px-3.5 sm:px-5 py-3 sm:py-3.5 shrink-0">
+        <div className="animate-lsm-settings-footer flex items-center justify-end">
+          <Button variant="secondary" size="md" onClick={onClose}>
+            Закрыть
+          </Button>
+        </div>
+      </div>
+    </div>
   );
 }

@@ -21,6 +21,15 @@ export type DesktopMediaAccessStatus =
   | "not-determined"
   | "unknown";
 
+interface DesktopResetScreenPermissionResult {
+  ok: boolean;
+  resetServices: string[];
+  status: DesktopMediaAccessStatus;
+  openedSettings: boolean;
+  requiresRestart: boolean;
+  error?: string;
+}
+
 export interface DesktopOsPermissionsSnapshot {
   platform: string;
   notificationsSupported: boolean;
@@ -120,6 +129,8 @@ export interface LsmDesktopBridge {
   openOsSettings?: (
     section: "notifications" | "microphone" | "camera" | "screen",
   ) => Promise<boolean>;
+  resetOsScreenPermission?: () => Promise<DesktopResetScreenPermissionResult>;
+  relaunchApp?: () => Promise<boolean>;
   openServerSettings: () => void;
   checkForUpdates?: (opts?: { silent?: boolean }) => Promise<unknown>;
   getUpdaterState?: () => Promise<unknown>;

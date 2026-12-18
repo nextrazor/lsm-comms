@@ -1,10 +1,12 @@
 import {
   type ContactActivityFilter,
+  type ContactTagMatchMode,
   countContactActivityFilters,
   countContactTags,
   filterContacts,
   isContactActivated,
   type PublicUser,
+  toggleContactTagSelection,
   type UserPresenceDTO,
 } from "@lsm/shared/client";
 import {
@@ -38,8 +40,10 @@ export interface ContactsPanelProps {
   presences?: Record<string, UserPresenceDTO>;
   searchQuery: string;
   onSearchChange: (q: string) => void;
-  selectedTag: string | null;
-  onSelectTag: (tag: string | null) => void;
+  selectedTags: string[];
+  onSelectedTagsChange: (tags: string[]) => void;
+  tagMode: ContactTagMatchMode;
+  onTagModeChange: (mode: ContactTagMatchMode) => void;
   activityFilter?: ContactActivityFilter;
   onActivityFilterChange?: (filter: ContactActivityFilter) => void;
   loading?: boolean;
@@ -93,8 +97,10 @@ export function ContactsPanel({
   presences: presencesProp,
   searchQuery,
   onSearchChange,
-  selectedTag,
-  onSelectTag,
+  selectedTags,
+  onSelectedTagsChange,
+  tagMode,
+  onTagModeChange,
   activityFilter: activityFilterProp,
   onActivityFilterChange,
   loading = false,
@@ -119,14 +125,34 @@ export function ContactsPanel({
   const canResetPassword =
     currentUser.role === "admin" && typeof onResetUserPassword === "function";
 
+  const selectedTagSet = useMemo(
+    () => new Set(selectedTags.map((t) => t.toLowerCase())),
+    [selectedTags],
+  );
+
+  const handleToggleTag = (tag: string) => {
+    onSelectedTagsChange(toggleContactTagSelection(selectedTags, tag));
+  };
+
   const activityCounts = useMemo(
-    () => countContactActivityFilters(users, { query: searchQuery, tag: selectedTag }),
-    [users, searchQuery, selectedTag],
+    () =>
+      countContactActivityFilters(users, {
+        query: searchQuery,
+        tags: selectedTags,
+        tagMode,
+      }),
+    [users, searchQuery, selectedTags, tagMode],
   );
 
   const tagCounts = useMemo(
-    () => countContactTags(users, availableTags, { query: searchQuery, activity: activityFilter }),
-    [users, availableTags, searchQuery, activityFilter],
+    () =>
+      countContactTags(users, availableTags, {
+        query: searchQuery,
+        activity: activityFilter,
+        selectedTags,
+        tagMode,
+      }),
+    [users, availableTags, searchQuery, activityFilter, selectedTags, tagMode],
   );
 
   const allTags = useMemo(
@@ -138,27 +164,37 @@ export function ContactsPanel({
     () =>
       filterContacts(users, {
         query: searchQuery,
-        tag: selectedTag,
+        tags: selectedTags,
+        tagMode,
         activity: activityFilter,
       }),
-    [users, searchQuery, selectedTag, activityFilter],
+    [users, searchQuery, selectedTags, tagMode, activityFilter],
   );
 
   const hasAnyFilter =
-    Boolean(searchQuery.trim()) || selectedTag !== null || activityFilter !== "all";
+    Boolean(searchQuery.trim()) || selectedTags.length > 0 || activityFilter !== "all";
 
   const resetAllFilters = () => {
     onSearchChange("");
-    onSelectTag(null);
+    onSelectedTagsChange([]);
+    onTagModeChange("or");
     setActivityFilter("all");
   };
+
+  const headerTitle =
+    selectedTags.length === 0
+      ? "Все сотрудники"
+      : selectedTags.map((t) => `#${t}`).join(tagMode === "and" ? " И " : " ИЛИ ");
 
   return (
     <div data-testid="contacts-panel" className="flex h-full min-h-0 flex-col bg-canvas text-fg">
       <div className="flex h-[54px] shrink-0 items-center justify-between gap-3 border-b border-line bg-surface px-5">
         <div className="flex items-center gap-2.5 min-w-0">
-          <h1 className="truncate text-[15px] font-semibold tracking-tight text-fg">
-            {selectedTag ? `#${selectedTag}` : "Все сотрудники"}
+          <h1
+            title={headerTitle}
+            className="truncate text-[15px] font-semibold tracking-tight text-fg"
+          >
+            {headerTitle}
           </h1>
           <span
             data-testid="contacts-count-badge"
@@ -197,8 +233,11 @@ export function ContactsPanel({
         activityCounts={activityCounts}
         allTags={allTags}
         tagCounts={tagCounts}
-        selectedTag={selectedTag}
-        onSelectTag={onSelectTag}
+        selectedTags={selectedTags}
+        tagMode={tagMode}
+        onToggleTag={handleToggleTag}
+        onClearTags={() => onSelectedTagsChange([])}
+        onTagModeChange={onTagModeChange}
         hasAnyFilter={hasAnyFilter}
         onResetFilters={resetAllFilters}
       />
@@ -226,7 +265,7 @@ export function ContactsPanel({
             }
           />
         ) : (
-          <div className="mx-auto max-w-3xl divide-y divide-line rounded-xl border border-line bg-surface">
+          <div className="mx-auto max-w-4xl divide-y divide-line rounded-xl border border-line bg-surface">
             {filteredUsers.map((u) => {
               const isSelf = u.id === currentUser.id;
               const isBusy = busyUserId === u.id;
@@ -344,21 +383,20 @@ export function ContactsPanel({
                         )}
                         {u.tags.length > 0 && (
                           <div className="flex flex-wrap items-center gap-1">
-                            {u.tags.map((tag) => (
-                              <button
-                                key={tag}
-                                type="button"
-                                data-testid="contact-tag-pill"
-                                onClick={() =>
-                                  onSelectTag(
-                                    selectedTag?.toLowerCase() === tag.toLowerCase() ? null : tag,
-                                  )
-                                }
-                                className={`inline-flex items-center rounded border px-1.5 py-0.25 text-[10px] font-medium transition hover:border-line-strong ${getTagBadgeClass(tag)}`}
-                              >
-                                #{tag}
-                              </button>
-                            ))}
+                            {u.tags.map((tag) => {
+                              const tagSelected = selectedTagSet.has(tag.toLowerCase());
+                              return (
+                                <button
+                                  key={tag}
+                                  type="button"
+                                  data-testid="contact-tag-pill"
+                                  onClick={() => handleToggleTag(tag)}
+                                  className={`inline-flex items-center rounded border px-1.5 py-0.25 text-[10px] font-medium transition hover:border-line-strong ${getTagBadgeClass(tag)} ${tagSelected ? "ring-1 ring-accent" : ""}`}
+                                >
+                                  #{tag}
+                                </button>
+                              );
+                            })}
                           </div>
                         )}
                       </div>

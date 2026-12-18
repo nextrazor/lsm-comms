@@ -1,30 +1,113 @@
-import { getLocalTimezone, type MeetingSummary, organizeMeetingsList } from "@lsm/shared/client";
+import {
+  formatUpcomingMeetingsTitle,
+  getLocalTimezone,
+  type MeetingSummary,
+  organizeMeetingsList,
+} from "@lsm/shared/client";
 import {
   CalendarClock,
+  CalendarDays,
   ChevronDown,
   ChevronRight,
+  History,
   Repeat,
   Search,
   Sparkles,
   Video,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { isNewMeetingHighlighted } from "../calendar/calendarHelpers";
 import { EmptyState } from "../EmptyState";
 import { MeetingListRow, MeetingRecurringPoolRow } from "./MeetingListRow";
 
+const UPCOMING_STORAGE_KEY = "lsm.meetings.upcomingOpen";
 const RECURRING_POOL_STORAGE_KEY = "lsm.meetings.recurringPoolOpen";
-const INITIAL_UPCOMING_LIMIT = 4;
+const PAST_STORAGE_KEY = "lsm.meetings.pastOpen";
+const INITIAL_UPCOMING_LIMIT = 10;
 const INITIAL_PAST_LIMIT = 10;
 
-function readSavedRecurringOpen(): boolean | null {
+type CollapsibleSectionKey = "upcoming" | "recurring" | "past";
+
+function readSavedBool(key: string): boolean | null {
   try {
-    const val = localStorage.getItem(RECURRING_POOL_STORAGE_KEY);
+    const val = localStorage.getItem(key);
     if (val === "1") return true;
     if (val === "0") return false;
     return null;
   } catch {
     return null;
   }
+}
+
+function writeSavedBool(key: string, value: boolean): void {
+  try {
+    localStorage.setItem(key, value ? "1" : "0");
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function CollapsibleMeetingsSection({
+  testId,
+  toggleTestId,
+  title,
+  tooltip,
+  icon,
+  count,
+  hasNewDot = false,
+  open,
+  onToggle,
+  children,
+}: {
+  testId: string;
+  toggleTestId: string;
+  title: string;
+  tooltip?: string;
+  icon: ReactNode;
+  count: number;
+  hasNewDot?: boolean;
+  open: boolean;
+  onToggle: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <section
+      data-testid={testId}
+      className="rounded-xl border border-line bg-surface-subtle/60 p-1"
+    >
+      <button
+        type="button"
+        data-testid={toggleTestId}
+        aria-expanded={open}
+        title={tooltip}
+        onClick={onToggle}
+        className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-tint transition"
+      >
+        <span className="inline-flex min-w-0 items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.06em] text-fg-secondary">
+          {icon}
+          <span className="truncate">{title}</span>
+        </span>
+        <span className="inline-flex shrink-0 items-center gap-1.5">
+          {hasNewDot && !open && (
+            <span
+              aria-hidden="true"
+              title="Есть новые приглашения"
+              className="h-1.5 w-1.5 rounded-full bg-amber-500"
+            />
+          )}
+          <span className="rounded-full bg-tint-strong px-1.5 py-0.25 text-[10px] font-semibold text-fg-secondary tabular-nums">
+            {count}
+          </span>
+          {open ? (
+            <ChevronDown className="h-3.5 w-3.5 text-fg-muted" />
+          ) : (
+            <ChevronRight className="h-3.5 w-3.5 text-fg-muted" />
+          )}
+        </span>
+      </button>
+      {open && <div className="mt-1 space-y-1">{children}</div>}
+    </section>
+  );
 }
 
 export function MeetingsSidebarList({
@@ -56,12 +139,22 @@ export function MeetingsSidebarList({
   onJoinMeeting?: (m: MeetingSummary) => void;
   onEditMeeting?: (m: MeetingSummary) => void;
 }) {
-  const [savedRecurringPref, setSavedRecurringPref] = useState<boolean | null>(
-    readSavedRecurringOpen,
+  const [savedUpcomingPref, setSavedUpcomingPref] = useState<boolean | null>(() =>
+    readSavedBool(UPCOMING_STORAGE_KEY),
+  );
+  const [savedRecurringPref, setSavedRecurringPref] = useState<boolean | null>(() =>
+    readSavedBool(RECURRING_POOL_STORAGE_KEY),
+  );
+  const [savedPastPref, setSavedPastPref] = useState<boolean | null>(() =>
+    readSavedBool(PAST_STORAGE_KEY),
   );
   const [showAllUpcoming, setShowAllUpcoming] = useState(false);
   const [showAllPast, setShowAllPast] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [searchToggleOverrides, setSearchToggleOverrides] = useState<{
+    query: string;
+    overrides: Partial<Record<CollapsibleSectionKey, boolean>>;
+  } | null>(null);
 
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 60_000);
@@ -74,13 +167,9 @@ export function MeetingsSidebarList({
     [meetings, nowMs, timezone, normSearch],
   );
 
-  // Default expanded on first visit when there are 1..3 recurring series so edit affordance is discoverable
-  const [searchToggleOverride, setSearchToggleOverride] = useState<{
-    query: string;
-    open: boolean;
-  } | null>(null);
-
+  const upcomingOpen = savedUpcomingPref ?? false;
   const recurringOpen = savedRecurringPref ?? false;
+  const pastOpen = savedPastPref ?? false;
 
   const mainListIds = useMemo(
     () =>
@@ -94,24 +183,56 @@ export function MeetingsSidebarList({
   const hasUniqueRecurringSearchMatch =
     Boolean(normSearch) && organized.recurringPool.some((e) => !mainListIds.has(e.meeting.id));
 
+  const activeSearchOverrides =
+    normSearch && searchToggleOverrides?.query === normSearch
+      ? searchToggleOverrides.overrides
+      : undefined;
+
+  const effectiveUpcomingOpen = normSearch
+    ? (activeSearchOverrides?.upcoming ?? organized.upcoming.length > 0)
+    : upcomingOpen;
   const effectiveRecurringOpen = normSearch
-    ? searchToggleOverride?.query === normSearch
-      ? searchToggleOverride.open
-      : hasUniqueRecurringSearchMatch
+    ? (activeSearchOverrides?.recurring ?? hasUniqueRecurringSearchMatch)
     : recurringOpen;
+  const effectivePastOpen = normSearch
+    ? (activeSearchOverrides?.past ?? organized.recentPast.length > 0)
+    : pastOpen;
+
+  const setSearchOverride = (key: CollapsibleSectionKey, open: boolean) => {
+    setSearchToggleOverrides((prev) => ({
+      query: normSearch,
+      overrides: { ...(prev?.query === normSearch ? prev.overrides : {}), [key]: open },
+    }));
+  };
+
+  const toggleUpcoming = () => {
+    if (normSearch) {
+      setSearchOverride("upcoming", !effectiveUpcomingOpen);
+      return;
+    }
+    const next = !upcomingOpen;
+    setSavedUpcomingPref(next);
+    writeSavedBool(UPCOMING_STORAGE_KEY, next);
+  };
 
   const toggleRecurring = () => {
     if (normSearch) {
-      setSearchToggleOverride({ query: normSearch, open: !effectiveRecurringOpen });
+      setSearchOverride("recurring", !effectiveRecurringOpen);
       return;
     }
     const next = !recurringOpen;
     setSavedRecurringPref(next);
-    try {
-      localStorage.setItem(RECURRING_POOL_STORAGE_KEY, next ? "1" : "0");
-    } catch {
-      // ignore storage quota errors
+    writeSavedBool(RECURRING_POOL_STORAGE_KEY, next);
+  };
+
+  const togglePast = () => {
+    if (normSearch) {
+      setSearchOverride("past", !effectivePastOpen);
+      return;
     }
+    const next = !pastOpen;
+    setSavedPastPref(next);
+    writeSavedBool(PAST_STORAGE_KEY, next);
   };
 
   const todayHeaderDate = useMemo(
@@ -120,6 +241,17 @@ export function MeetingsSidebarList({
         .format(new Date(nowMs))
         .replace(/\.$/, ""),
     [nowMs],
+  );
+  const upcomingTitle = useMemo(
+    () => formatUpcomingMeetingsTitle(organized.upcomingDayIso, nowMs, timezone),
+    [organized.upcomingDayIso, nowMs, timezone],
+  );
+  const hasNewUpcoming = useMemo(
+    () =>
+      organized.upcoming.some((e) =>
+        isNewMeetingHighlighted("lsm", e.meeting.id, e.meeting.isNew, highlightedNewKeys),
+      ),
+    [organized.upcoming, highlightedNewKeys],
   );
   const visibleUpcoming = showAllUpcoming
     ? organized.upcoming
@@ -165,7 +297,7 @@ export function MeetingsSidebarList({
         </div>
       </div>
 
-      <div className="lsm-scroll flex-1 overflow-y-auto px-2 py-2.5 space-y-4">
+      <div className="lsm-scroll flex-1 overflow-y-auto px-2 py-2.5 space-y-3">
         {organized.totalVisibleCount === 0 ? (
           <EmptyState
             compact
@@ -255,29 +387,33 @@ export function MeetingsSidebarList({
             )}
 
             {organized.upcoming.length > 0 && (
-              <section data-testid="meetings-section-upcoming" className="space-y-1">
-                <div className="flex items-center justify-between px-2 py-0.5">
-                  <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-fg-muted">
-                    Предстоящие
-                  </span>
-                  <span className="rounded-full bg-tint px-1.5 py-0.25 text-[10px] font-semibold text-fg-secondary tabular-nums">
-                    {organized.upcoming.length}
-                  </span>
-                </div>
-                <div className="space-y-1">
-                  {visibleUpcoming.map((entry) => (
-                    <MeetingListRow
-                      key={entry.meeting.id}
-                      entry={entry}
-                      variant="upcoming"
-                      selected={selectedMeetingId === entry.meeting.id}
-                      highlightedNewKeys={highlightedNewKeys}
-                      nowMs={nowMs}
-                      timezone={timezone}
-                      onSelect={onSelectMeeting}
-                    />
-                  ))}
-                </div>
+              <CollapsibleMeetingsSection
+                testId="meetings-section-upcoming"
+                toggleTestId="meetings-upcoming-toggle"
+                title={upcomingTitle}
+                tooltip={
+                  normSearch
+                    ? "Развернуть найденные предстоящие встречи"
+                    : "Развернуть встречи следующего дня"
+                }
+                icon={<CalendarDays className="h-3.5 w-3.5 shrink-0 text-accent" />}
+                count={organized.upcoming.length}
+                hasNewDot={hasNewUpcoming}
+                open={effectiveUpcomingOpen}
+                onToggle={toggleUpcoming}
+              >
+                {visibleUpcoming.map((entry) => (
+                  <MeetingListRow
+                    key={entry.meeting.id}
+                    entry={entry}
+                    variant="upcoming"
+                    selected={selectedMeetingId === entry.meeting.id}
+                    highlightedNewKeys={highlightedNewKeys}
+                    nowMs={nowMs}
+                    timezone={timezone}
+                    onSelect={onSelectMeeting}
+                  />
+                ))}
                 {organized.upcoming.length > INITIAL_UPCOMING_LIMIT && (
                   <button
                     type="button"
@@ -285,85 +421,65 @@ export function MeetingsSidebarList({
                     className="w-full cursor-pointer rounded-lg px-2 py-1 text-left text-[11px] font-medium text-accent hover:bg-tint transition"
                   >
                     {showAllUpcoming
-                      ? "Свернуть предстоящие"
+                      ? "Свернуть список"
                       : `Показать ещё (${organized.upcoming.length - INITIAL_UPCOMING_LIMIT})`}
                   </button>
                 )}
-              </section>
+              </CollapsibleMeetingsSection>
             )}
 
             {organized.recurringPool.length > 0 && (
-              <section
-                data-testid="meetings-recurring-pool"
-                className="rounded-xl border border-line bg-surface-subtle/60 p-1"
+              <CollapsibleMeetingsSection
+                testId="meetings-recurring-pool"
+                toggleTestId="meetings-recurring-pool-toggle"
+                title="Повторяющиеся"
+                tooltip="Развернуть повторяющиеся встречи для быстрого редактирования"
+                icon={<Repeat className="h-3.5 w-3.5 shrink-0 text-accent" />}
+                count={organized.recurringPool.length}
+                open={effectiveRecurringOpen}
+                onToggle={toggleRecurring}
               >
-                <button
-                  type="button"
-                  data-testid="meetings-recurring-pool-toggle"
-                  aria-expanded={effectiveRecurringOpen}
-                  title="Развернуть повторяющиеся встречи для быстрого редактирования"
-                  onClick={toggleRecurring}
-                  className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-tint transition"
-                >
-                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.06em] text-fg-secondary">
-                    <Repeat className="h-3.5 w-3.5 text-accent" />
-                    Повторяющиеся
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="rounded-full bg-tint-strong px-1.5 py-0.25 text-[10px] font-semibold text-fg-secondary tabular-nums">
-                      {organized.recurringPool.length}
-                    </span>
-                    {effectiveRecurringOpen ? (
-                      <ChevronDown className="h-3.5 w-3.5 text-fg-muted" />
-                    ) : (
-                      <ChevronRight className="h-3.5 w-3.5 text-fg-muted" />
-                    )}
-                  </span>
-                </button>
-                {effectiveRecurringOpen && (
-                  <div className="mt-1 space-y-0.5">
-                    {organized.recurringPool.map((entry) => (
-                      <MeetingRecurringPoolRow
-                        key={entry.meeting.id}
-                        entry={entry}
-                        selected={selectedMeetingId === entry.meeting.id}
-                        shownInMainList={mainListIds.has(entry.meeting.id)}
-                        canEdit={Boolean(onEditMeeting && (entry.meeting.isOrganizer || isAdmin))}
-                        nowMs={nowMs}
-                        timezone={timezone}
-                        onSelect={onSelectMeeting}
-                        onEdit={(m) => onEditMeeting?.(m)}
-                      />
-                    ))}
-                  </div>
-                )}
-              </section>
-            )}
-
-            {organized.recentPast.length > 0 && (
-              <section data-testid="meetings-section-past" className="space-y-1">
-                <div className="flex items-center justify-between px-2 py-0.5">
-                  <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-fg-muted">
-                    Последние прошедшие
-                  </span>
-                  <span className="rounded-full bg-tint px-1.5 py-0.25 text-[10px] font-semibold text-fg-secondary tabular-nums">
-                    {organized.recentPast.length}
-                  </span>
-                </div>
-                <div className="space-y-1">
-                  {visiblePast.map((entry) => (
-                    <MeetingListRow
+                <div className="space-y-0.5">
+                  {organized.recurringPool.map((entry) => (
+                    <MeetingRecurringPoolRow
                       key={entry.meeting.id}
                       entry={entry}
-                      variant="past"
                       selected={selectedMeetingId === entry.meeting.id}
-                      highlightedNewKeys={highlightedNewKeys}
+                      shownInMainList={mainListIds.has(entry.meeting.id)}
+                      canEdit={Boolean(onEditMeeting && (entry.meeting.isOrganizer || isAdmin))}
                       nowMs={nowMs}
                       timezone={timezone}
                       onSelect={onSelectMeeting}
+                      onEdit={(m) => onEditMeeting?.(m)}
                     />
                   ))}
                 </div>
+              </CollapsibleMeetingsSection>
+            )}
+
+            {organized.recentPast.length > 0 && (
+              <CollapsibleMeetingsSection
+                testId="meetings-section-past"
+                toggleTestId="meetings-past-toggle"
+                title="Последние прошедшие"
+                tooltip="Развернуть историю прошедших встреч"
+                icon={<History className="h-3.5 w-3.5 shrink-0 text-fg-muted" />}
+                count={organized.recentPast.length}
+                open={effectivePastOpen}
+                onToggle={togglePast}
+              >
+                {visiblePast.map((entry) => (
+                  <MeetingListRow
+                    key={entry.meeting.id}
+                    entry={entry}
+                    variant="past"
+                    selected={selectedMeetingId === entry.meeting.id}
+                    highlightedNewKeys={highlightedNewKeys}
+                    nowMs={nowMs}
+                    timezone={timezone}
+                    onSelect={onSelectMeeting}
+                  />
+                ))}
                 {organized.recentPast.length > INITIAL_PAST_LIMIT && (
                   <button
                     type="button"
@@ -371,11 +487,11 @@ export function MeetingsSidebarList({
                     className="w-full cursor-pointer rounded-lg px-2 py-1 text-left text-[11px] font-medium text-accent hover:bg-tint transition"
                   >
                     {showAllPast
-                      ? "Свернуть прошедшие"
+                      ? "Свернуть список"
                       : `Показать ещё (${organized.recentPast.length - INITIAL_PAST_LIMIT})`}
                   </button>
                 )}
-              </section>
+              </CollapsibleMeetingsSection>
             )}
           </>
         )}

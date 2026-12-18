@@ -260,17 +260,17 @@ export const ConversationRow = memo(function ConversationRow({
               {resolvedTyping.length > 0 ? (
                 <Text
                   style={[s.preview, { color: colors.primary, fontWeight: "600" }]}
-                  numberOfLines={1}
+                  numberOfLines={2}
                 >
                   {previewText}
                 </Text>
               ) : draftText?.trim() ? (
-                <Text style={s.preview} numberOfLines={1}>
+                <Text style={s.preview} numberOfLines={2}>
                   <Text style={s.draftPrefix}>Черновик: </Text>
-                  {draftText.trim()}
+                  {draftText.trim().replace(/\s+/g, " ")}
                 </Text>
               ) : (
-                <Text style={s.preview} numberOfLines={1}>
+                <Text style={s.preview} numberOfLines={2}>
                   {previewText}
                 </Text>
               )}
@@ -343,10 +343,10 @@ const useStyles = createThemedStyles((c) => ({
   title: { fontSize: 15.5, fontWeight: "700", color: c.text, flexShrink: 1 },
   pill: { paddingHorizontal: 6, paddingVertical: 1, borderRadius: 6 },
   pillTxt: { fontSize: 10, fontWeight: "700" },
-  bottomRow: { flexDirection: "row", alignItems: "center" },
-  preview: { fontSize: 13.5, color: c.textSecondary, flex: 1 },
+  bottomRow: { flexDirection: "row", alignItems: "flex-start" },
+  preview: { fontSize: 13.5, lineHeight: 18, color: c.textSecondary, flex: 1 },
   draftPrefix: { color: c.danger, fontWeight: "600" },
-  right: { alignItems: "flex-end", gap: 6, minWidth: 46 },
+  right: { alignSelf: "flex-start", alignItems: "flex-end", gap: 6, minWidth: 46, paddingTop: 2 },
   timeRow: { flexDirection: "row", alignItems: "center", gap: 3 },
   time: { fontSize: 11, color: c.textMuted },
   unreadBadge: {

@@ -145,6 +145,8 @@ test("shared schemas validate ring flags and notification schemas", () => {
   for (const validType of [
     "missed_call",
     "meeting_invited",
+    "meeting_rescheduled",
+    "meeting_reminder",
     "meeting_deleted",
     "added_to_conversation",
     "lobby_request",

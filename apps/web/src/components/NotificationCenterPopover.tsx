@@ -54,6 +54,7 @@ function formatNotificationTime(iso: string): string {
 const ICON_MAP: Partial<Record<UserNotificationType, { cls: string; icon: typeof Bell }>> = {
   missed_call: { cls: "bg-rose-500/15 text-rose-400", icon: PhoneMissed },
   meeting_invited: { cls: "bg-sky-500/15 text-sky-400", icon: Video },
+  meeting_rescheduled: { cls: "bg-amber-500/15 text-amber-400", icon: CalendarClock },
   meeting_reminder: { cls: "bg-amber-500/15 text-amber-400", icon: CalendarClock },
   meeting_deleted: { cls: "bg-amber-500/15 text-amber-400", icon: Calendar },
   added_to_conversation: { cls: "bg-emerald-500/15 text-emerald-400", icon: MessagesSquare },
@@ -82,8 +83,8 @@ export function NotificationCenterPopover({
   if (!open) return null;
   const positionClass =
     placement === "rail"
-      ? "bottom-0 left-full ml-2 w-[340px] max-w-[calc(100vw-6rem)]"
-      : "right-0 top-full mt-1.5 w-[min(22rem,calc(100vw-1rem))]";
+      ? "bottom-0 left-full ml-2 w-[340px] max-w-[calc(100vw-6rem)] max-h-[calc(100dvh-1.5rem)]"
+      : "right-0 top-full mt-1.5 w-[min(22rem,calc(100vw-1rem))] max-h-[calc(100dvh-4.5rem)]";
 
   return (
     <div
@@ -115,7 +116,7 @@ export function NotificationCenterPopover({
         )}
       </div>
 
-      <div className="lsm-scroll max-h-72 divide-y divide-white/[0.05] overflow-y-auto">
+      <div className="lsm-scroll min-h-0 flex-1 max-h-72 divide-y divide-white/[0.05] overflow-y-auto">
         {loading && items.length === 0 ? (
           <div className="flex items-center justify-center gap-2 py-8 text-xs text-fg-muted">
             <Loader2 className="h-4 w-4 animate-spin text-accent" />
@@ -190,9 +191,12 @@ export function NotificationCenterPopover({
             );
             const isMeetingNotif =
               item.type === "meeting_invited" || item.type === "meeting_reminder";
+            const isMeetingRescheduled = item.type === "meeting_rescheduled";
             const hasAction =
               (item.type === "missed_call" && Boolean(conversationId || callerId)) ||
               (isMeetingNotif && Boolean(meetingId || (isExchangeMeeting && onOpenCalendar))) ||
+              (isMeetingRescheduled &&
+                Boolean((meetingId || isExchangeMeeting) && (onOpenCalendar || meetingId))) ||
               (item.type === "added_to_conversation" && Boolean(conversationId));
 
             return (
@@ -229,6 +233,33 @@ export function NotificationCenterPopover({
                         Перезвонить
                       </button>
                     )}
+                    {isMeetingRescheduled &&
+                      (meetingId || isExchangeMeeting) &&
+                      (onOpenCalendar ? (
+                        <button
+                          type="button"
+                          onClick={act(() =>
+                            onOpenCalendar({
+                              meetingId: meetingId ?? undefined,
+                              externalEventId: externalEventId ?? undefined,
+                              ewsItemId: ewsItemId ?? undefined,
+                              startAt: startAt ?? undefined,
+                            }),
+                          )}
+                          className="mt-1.5 inline-flex items-center gap-1 rounded-lg border border-amber-500/35 bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-300 hover:bg-amber-500/25 transition"
+                        >
+                          <Calendar className="h-3 w-3" />В календарь
+                        </button>
+                      ) : meetingId ? (
+                        <button
+                          type="button"
+                          onClick={act(() => onJoinMeeting(meetingId))}
+                          className="mt-1.5 inline-flex items-center gap-1 rounded-lg border border-sky-500/35 bg-sky-500/15 px-2 py-0.5 text-[11px] font-semibold text-sky-300 hover:bg-sky-500/25 transition"
+                        >
+                          <Video className="h-3 w-3" />
+                          Присоединиться
+                        </button>
+                      ) : null)}
                     {isMeetingNotif && meetingId && (
                       <button
                         type="button"

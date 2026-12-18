@@ -578,6 +578,17 @@ async function runAdminWebhooks() {
         "Employee must not see admin tab",
       );
       await aPage.getByTestId("nav-tab-admin").click();
+      assert(
+        (await aPage.getByTestId("chat-sidebar").count()) === 0,
+        "Admin view must hide redundant left sidebar",
+      );
+      await aPage.getByTestId("admin-users-info-btn").click();
+      await aPage.getByTestId("admin-users-info-popover").waitFor({ timeout: 5000 });
+      assert(
+        await aPage.getByTestId("admin-users-info-popover").getByText("HTTP/Socket.IO").isVisible(),
+        "Admin users info popover must show security rules",
+      );
+      await aPage.keyboard.press("Escape");
       for (const [tab, waitTxt, shot] of [
         ["admin-tab-users", null, "01-admin-users.png"],
         ["admin-tab-quotas", null, "02-admin-quotas.png"],

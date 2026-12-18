@@ -18,12 +18,39 @@ export async function ensureWhiteboardTables(): Promise<void> {
       last_edited_by_id UUID REFERENCES users(id) ON DELETE SET NULL,
       last_edited_by_name TEXT,
       last_edited_at TIMESTAMPTZ,
+      deleted_at TIMESTAMPTZ,
+      deleted_by_id UUID REFERENCES users(id) ON DELETE SET NULL,
       created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
       updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
+    ALTER TABLE whiteboards ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ;
+    ALTER TABLE whiteboards ADD COLUMN IF NOT EXISTS deleted_by_id UUID REFERENCES users(id) ON DELETE SET NULL;
     CREATE UNIQUE INDEX IF NOT EXISTS whiteboards_slug_unique ON whiteboards (slug);
     CREATE INDEX IF NOT EXISTS whiteboards_owner_updated_idx ON whiteboards (owner_id, updated_at);
     CREATE INDEX IF NOT EXISTS whiteboards_scope_updated_idx ON whiteboards (scope, updated_at);
+    CREATE INDEX IF NOT EXISTS whiteboards_deleted_at_idx ON whiteboards (deleted_at) WHERE deleted_at IS NOT NULL;
+
+    CREATE TABLE IF NOT EXISTS whiteboard_folders (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      color TEXT NOT NULL DEFAULT 'sky',
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS whiteboard_folders_user_order_idx
+      ON whiteboard_folders (user_id, sort_order, created_at);
+
+    CREATE TABLE IF NOT EXISTS whiteboard_folder_items (
+      user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      whiteboard_id UUID NOT NULL REFERENCES whiteboards(id) ON DELETE CASCADE,
+      folder_id UUID NOT NULL REFERENCES whiteboard_folders(id) ON DELETE CASCADE,
+      added_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      PRIMARY KEY (user_id, whiteboard_id)
+    );
+    CREATE INDEX IF NOT EXISTS whiteboard_folder_items_folder_idx
+      ON whiteboard_folder_items (folder_id);
 
     CREATE TABLE IF NOT EXISTS meeting_whiteboards (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

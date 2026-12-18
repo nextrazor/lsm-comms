@@ -5,17 +5,7 @@ import {
   isPlushkinDm,
   type PublicUser,
 } from "@lsm/shared/client";
-import {
-  CalendarClock,
-  History,
-  Loader2,
-  MessageSquare,
-  Plus,
-  Shield,
-  Tag,
-  Users,
-  Video,
-} from "lucide-react";
+import { CalendarClock, History, Loader2, MessageSquare, Plus, Users, Video } from "lucide-react";
 import {
   type Dispatch,
   lazy,
@@ -40,6 +30,10 @@ import { useWorkspaceSocket } from "../../hooks/useWorkspaceSocket";
 import { loadSavedCalendarViewMode } from "../../lib/calendarViewMode";
 import { shouldCollapseChatListForTopics } from "../../lib/chatTelegramHelpers";
 import { getDesktopBridge } from "../../lib/desktopBridge";
+import {
+  resolveActiveSettingsSection,
+  type SettingsHubSection,
+} from "../../lib/settingsHubTransition";
 import { countUnreadChats } from "../../lib/uiHelpers";
 import { getOpenModalCount } from "../../lib/useModalA11y";
 import type { AdminTab } from "../AdminPanel";
@@ -49,7 +43,13 @@ import { DesktopDownloadAppsModal } from "../DesktopDownloadAppsModal";
 import { DesktopUpdateBannerHost } from "../DesktopUpdateBanner";
 import { EmptyState } from "../EmptyState";
 import { MultiCallBar } from "../MultiCallBar";
-import type { SettingsHubSection } from "../ui/SettingsTabBar";
+import { SidebarResizeHandle, useResizableSidebar } from "../ui/SidebarResizeHandle";
+import {
+  NAV_RAIL_COLLAPSED_WIDTH,
+  NAV_RAIL_EXPANDED_WIDTH,
+  RESIZABLE_SIDEBARS,
+  SIDEBAR_MIN_MAIN_WIDTH,
+} from "../ui/sidebarWidth";
 import { type WorkspaceToastItem, WorkspaceToastStack } from "../WorkspaceToastStack";
 import {
   GuestMeetingEntryView,
@@ -67,6 +67,7 @@ import { ConversationHeaderMenu } from "./ConversationHeaderMenu";
 import { ConversationListItem } from "./ConversationListItem";
 import { MeetingDetailsPane } from "./MeetingDetailsPane";
 import { MeetingsSidebarList } from "./MeetingsSidebarList";
+import { shouldHideDesktopSidebar } from "./navRailHelpers";
 import { DesktopNavRail, MobileBottomNav, MobileTopHeader } from "./WorkspaceShellNav";
 import { useWorkspaceTelegram, WorkspaceTelegramModals } from "./WorkspaceTelegramModals";
 
@@ -96,9 +97,6 @@ const AiMeetingModal = lazy(() =>
 );
 const UserProfileModal = lazy(() =>
   import("../UserProfileModal").then((m) => ({ default: m.UserProfileModal })),
-);
-const ExchangeSettingsModal = lazy(() =>
-  import("../ExchangeSettingsModal").then((m) => ({ default: m.ExchangeSettingsModal })),
 );
 const SettingsHubModals = lazy(() =>
   import("../SettingsHubModals").then((m) => ({ default: m.SettingsHubModals })),
@@ -573,6 +571,37 @@ export function WorkspaceApp({
     setTopicsPaneOpen(open);
     if (!open) setChatListExpandedOverride(false);
   }, []);
+  const isForumTopicsPaneOpen =
+    isDesktopViewport &&
+    effectiveNav === "chats" &&
+    selectedConvObj?.type === "group" &&
+    Boolean(selectedConvObj.topicsEnabled) &&
+    topicsPaneOpen;
+  const isChatListCompact = shouldCollapseChatListForTopics({
+    isDesktopViewport,
+    effectiveNav,
+    activeConversation: selectedConvObj,
+    topicsPaneOpen,
+    expandedOverride: chatListExpandedOverride,
+  });
+  const sidebarConfig =
+    effectiveNav === "meetings"
+      ? RESIZABLE_SIDEBARS.meetings
+      : effectiveNav === "calendar"
+        ? RESIZABLE_SIDEBARS.calendar
+        : RESIZABLE_SIDEBARS.chats;
+  const isSectionSidebarResizable =
+    isDesktopViewport &&
+    (effectiveNav === "chats" || effectiveNav === "meetings" || effectiveNav === "calendar") &&
+    !isChatListCompact;
+  const sectionSidebarResize = useResizableSidebar({
+    config: sidebarConfig,
+    enabled: isSectionSidebarResizable,
+    reservedWidth:
+      (navRailExpanded ? NAV_RAIL_EXPANDED_WIDTH : NAV_RAIL_COLLAPSED_WIDTH) +
+      (isForumTopicsPaneOpen ? RESIZABLE_SIDEBARS.topics.defaultWidth : 0) +
+      SIDEBAR_MIN_MAIN_WIDTH,
+  });
   useWorkspaceWhiteboardNav({
     isExternalUser,
     initialNavSection,
@@ -1034,9 +1063,21 @@ export function WorkspaceApp({
     calendarDom.setMeetingModalDate(null);
     calendarDom.setMeetingModalDraft(null);
   };
+  const handleSwitchSettingsTab = (tab: SettingsHubSection) => {
+    setProfileSettingsOpen(tab === "profile");
+    setMediaSettingsOpen(tab === "media");
+    setNotificationModalOpen(tab === "notifications");
+    mailDom.setExchangeModalOpen(tab === "exchange" && !isExternalUser);
+  };
   const openExchangeSettings = () => {
     mailDom.setExchangeModalTab("ews");
-    mailDom.setExchangeModalOpen(true);
+    handleSwitchSettingsTab("exchange");
+  };
+  const closeAllSettings = () => {
+    setProfileSettingsOpen(false);
+    setMediaSettingsOpen(false);
+    setNotificationModalOpen(false);
+    mailDom.setExchangeModalOpen(false);
   };
   const openFolderModal = (folder: (typeof messenger.chatFolders)[number] | null) => {
     messenger.setEditingFolder(folder);
@@ -1045,13 +1086,13 @@ export function WorkspaceApp({
   const canSendMail =
     !isExternalUser &&
     Boolean(mailDom.exchangeAccount && mailDom.exchangeAccount.status !== "disconnected");
-
-  const handleSwitchSettingsTab = (tab: SettingsHubSection) => {
-    setProfileSettingsOpen(tab === "profile");
-    setMediaSettingsOpen(tab === "media");
-    setNotificationModalOpen(tab === "notifications");
-    mailDom.setExchangeModalOpen(tab === "exchange" && !isExternalUser);
-  };
+  const activeSettingsSection = resolveActiveSettingsSection({
+    profile: profileSettingsOpen,
+    media: mediaSettingsOpen,
+    notifications: notificationModalOpen,
+    exchange: mailDom.exchangeModalOpen,
+    isExternalUser,
+  });
 
   const handleOpenPlushkinChat = async () => {
     if (!token || isExternalUser) return;
@@ -1200,8 +1241,6 @@ export function WorkspaceApp({
     unreadInboxCount: mailDom.unreadInboxCount,
     unseenMeetingsCount: calendarDom.unseenMeetingsCount,
     socketConnected,
-    theme,
-    toggleTheme,
     soundEnabled,
     notifications: messenger.notifications,
     unreadNotificationsCount: messenger.unreadNotificationsCount,
@@ -1216,7 +1255,7 @@ export function WorkspaceApp({
     onSelectNav: handleSelectNavSection,
     onRefreshNotifications: () => void messenger.refreshNotifications(token),
     onToggleSound: messenger.handleToggleSoundNotifications,
-    onOpenPushSettings: () => setNotificationModalOpen(true),
+    onOpenPushSettings: () => handleSwitchSettingsTab("notifications"),
     onMarkRead: (ids: string[]) => void messenger.handleMarkNotificationsRead(ids),
     onMarkAllRead: () => void messenger.handleMarkAllNotificationsRead(),
     onJoinMeeting: (id: string) => void meetingsDom.handleJoinMeetingById(id),
@@ -1224,7 +1263,7 @@ export function WorkspaceApp({
     onOpenConversation: handleOpenNotificationConversation,
     onCallBack: (o: { conversationId?: string; callerId?: string }) =>
       void handleCallBackNotification(o),
-    onOpenProfileSettings: () => setProfileSettingsOpen(true),
+    onOpenProfileSettings: () => handleSwitchSettingsTab("profile"),
     onOpenOwnProfile: () => messenger.setViewingProfileUser(user),
     onLogout: logout,
     onOpenNewDm: () => void messenger.handleOpenNewDm(),
@@ -1258,20 +1297,7 @@ export function WorkspaceApp({
     effectiveNav === "mail" ||
     effectiveNav === "whiteboards" ||
     effectiveNav === "admin";
-  const hideDesktopSidebar = effectiveNav === "mail" || effectiveNav === "whiteboards";
-  const isForumTopicsPaneOpen =
-    isDesktopViewport &&
-    effectiveNav === "chats" &&
-    activeConversation?.type === "group" &&
-    Boolean(activeConversation.topicsEnabled) &&
-    topicsPaneOpen;
-  const isChatListCompact = shouldCollapseChatListForTopics({
-    isDesktopViewport,
-    effectiveNav,
-    activeConversation,
-    topicsPaneOpen,
-    expandedOverride: chatListExpandedOverride,
-  });
+  const hideDesktopSidebar = shouldHideDesktopSidebar(effectiveNav);
   const normSearch = sidebarSearch.trim().toLowerCase();
   const quickSearchContacts = getSidebarQuickSearchContacts({
     users: messenger.directoryUsers,
@@ -1345,7 +1371,10 @@ export function WorkspaceApp({
           <aside
             data-testid="chat-sidebar"
             data-compact={isChatListCompact ? "true" : "false"}
-            className={`${showMobileMain ? "hidden md:flex" : "flex"} ${isChatListCompact ? "w-full md:w-[72px] lg:w-[72px]" : effectiveNav === "meetings" ? "w-full md:w-[348px] lg:w-[388px]" : "w-full md:w-[312px] lg:w-[336px]"} shrink-0 min-h-0 flex-col border-r border-line bg-[var(--lsm-surface)] transition-[width] duration-200 ease-out`}
+            style={
+              sectionSidebarResize.active ? { width: `${sectionSidebarResize.width}px` } : undefined
+            }
+            className={`relative ${showMobileMain ? "hidden md:flex" : "flex"} ${isChatListCompact ? "w-full md:w-[72px] lg:w-[72px]" : sectionSidebarResize.active ? "w-full" : effectiveNav === "meetings" ? "w-full md:w-[348px] lg:w-[388px]" : "w-full md:w-[272px] lg:w-[336px]"} shrink-0 min-h-0 flex-col border-r border-line bg-[var(--lsm-surface)] ${sectionSidebarResize.isResizing ? "" : "transition-[width] duration-200 ease-out"}`}
           >
             <ChatSidebarHeader
               effectiveNav={effectiveNav}
@@ -1425,68 +1454,6 @@ export function WorkspaceApp({
               </>
             )}
 
-            {effectiveNav === "contacts" && !isExternalUser && (
-              <div className="flex flex-1 min-h-0 flex-col">
-                <div className="border-b border-white/[0.06] px-3.5 py-2.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                  Отделы и теги
-                </div>
-                <div className="lsm-scroll flex-1 overflow-y-auto p-2 space-y-1">
-                  <button
-                    type="button"
-                    data-testid="contacts-tag-filter-all"
-                    onClick={() => messenger.setContactsTagFilter(null)}
-                    className={`w-full flex items-center justify-between rounded-lg px-2.5 py-2 text-xs font-medium transition ${messenger.contactsTagFilter === null ? "bg-[var(--lsm-selection-bg)] text-[var(--lsm-selection-text)]" : "text-slate-300 hover:bg-white/[0.05] hover:text-slate-100"}`}
-                  >
-                    <span className="inline-flex items-center gap-2">
-                      <Users className="h-3.5 w-3.5 text-slate-400" />
-                      Все сотрудники
-                    </span>
-                    <span className="shrink-0 text-[11px] text-slate-400 tabular-nums">
-                      {messenger.directoryUsers.length}
-                    </span>
-                  </button>
-                  {messenger.availableTags
-                    .filter((tag) => !normSearch || tag.toLowerCase().includes(normSearch))
-                    .map((tag) => {
-                      const sel = messenger.contactsTagFilter === tag;
-                      return (
-                        <button
-                          key={tag}
-                          type="button"
-                          data-testid={`contacts-tag-filter-${tag}`}
-                          onClick={() => messenger.setContactsTagFilter(sel ? null : tag)}
-                          className={`w-full flex items-center justify-between rounded-lg px-2.5 py-2 text-xs font-medium transition ${sel ? "bg-[var(--lsm-selection-bg)] text-[var(--lsm-selection-text)]" : "text-slate-300 hover:bg-white/[0.05] hover:text-slate-100"}`}
-                        >
-                          <span className="inline-flex items-center gap-2 truncate">
-                            <Tag className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                            <span className="truncate">#{tag}</span>
-                          </span>
-                          <span className="shrink-0 text-[11px] text-slate-400 tabular-nums">
-                            {
-                              messenger.directoryUsers.filter((u) =>
-                                u.tags?.some((t) => t.toLowerCase() === tag.toLowerCase()),
-                              ).length
-                            }
-                          </span>
-                        </button>
-                      );
-                    })}
-                  {messenger.availableTags.length === 0 && (
-                    <div className="px-3 py-6 text-center text-xs text-slate-400">
-                      Теги ещё не назначены сотрудникам.
-                    </div>
-                  )}
-                </div>
-                {user.role === "admin" && (
-                  <div className="border-t border-white/[0.06] bg-surface-subtle px-3.5 py-2.5 text-[11px] leading-relaxed text-slate-400">
-                    <span className="font-medium text-violet-300">Режим администратора:</span>{" "}
-                    нажмите иконку тега на карточке сотрудника справа, чтобы назначить отделы и
-                    теги.
-                  </div>
-                )}
-              </div>
-            )}
-
             {effectiveNav === "calendar" && !isExternalUser && (
               <Suspense fallback={<LazySpin full={false} />}>
                 <CalendarSidebar
@@ -1519,29 +1486,6 @@ export function WorkspaceApp({
               </Suspense>
             )}
 
-            {effectiveNav === "admin" && user.role === "admin" && (
-              <div className="flex-1 overflow-y-auto p-4 space-y-3 text-xs text-slate-300">
-                <div className="rounded-xl border border-violet-500/30 bg-violet-500/10 p-3.5 space-y-1.5">
-                  <div className="flex items-center gap-2 font-semibold text-violet-200">
-                    <Shield className="h-4 w-4 text-violet-400" />
-                    Режим администратора
-                  </div>
-                  <p className="text-[11px] leading-relaxed text-slate-300">
-                    Управляйте ролями, мгновенной блокировкой пользователей, квотами хранилища S3,
-                    журналом аудита и доставкой post-meeting webhooks (call.ended, recording.ready).
-                  </p>
-                </div>
-                <div className="rounded-xl border border-white/[0.06] bg-surface-subtle p-3.5 space-y-1.5">
-                  <div className="font-semibold text-slate-200">Безопасность</div>
-                  <ul className="list-disc pl-4 space-y-1 text-[11px] text-slate-400">
-                    <li>Блокировка пользователя сразу обрывает его HTTP/Socket.IO сессии.</li>
-                    <li>В системе всегда остаётся минимум один активный администратор.</li>
-                    <li>Все административные действия фиксируются в журнале аудита.</li>
-                  </ul>
-                </div>
-              </div>
-            )}
-
             {effectiveNav === "meetings" && !isExternalUser && (
               <MeetingsSidebarList
                 meetings={meetingsDom.meetings}
@@ -1563,6 +1507,7 @@ export function WorkspaceApp({
                 onEditMeeting={calendarDom.handleOpenEditMeetingModal}
               />
             )}
+            <SidebarResizeHandle {...sectionSidebarResize} />
           </aside>
         )}
 
@@ -1766,8 +1711,10 @@ export function WorkspaceApp({
                   currentUser={user}
                   searchQuery={messenger.contactsSearch}
                   onSearchChange={messenger.setContactsSearch}
-                  selectedTag={messenger.contactsTagFilter}
-                  onSelectTag={messenger.setContactsTagFilter}
+                  selectedTags={messenger.contactsSelectedTags}
+                  onSelectedTagsChange={messenger.setContactsSelectedTags}
+                  tagMode={messenger.contactsTagMode}
+                  onTagModeChange={messenger.setContactsTagMode}
                   activityFilter={messenger.contactsActivityFilter}
                   onActivityFilterChange={messenger.setContactsActivityFilter}
                   loading={messenger.contactsLoading}
@@ -1776,7 +1723,7 @@ export function WorkspaceApp({
                   onStartCall={messenger.handleStartCallFromContact}
                   onSendEmail={canSendMail ? mailDom.handleComposeToEmail : undefined}
                   onOpenUserProfile={(u) => messenger.handleOpenUserProfileById(u.id)}
-                  onEditOwnProfile={() => setProfileSettingsOpen(true)}
+                  onEditOwnProfile={() => handleSwitchSettingsTab("profile")}
                   onUpdateUserTags={
                     user.role === "admin" ? messenger.handleUpdateContactTags : undefined
                   }
@@ -1920,23 +1867,40 @@ export function WorkspaceApp({
         />
       )}
 
-      {(notificationModalOpen || profileSettingsOpen || mediaSettingsOpen) && (
+      {activeSettingsSection !== null && (
         <Suspense fallback={null}>
           <SettingsHubModals
+            activeSection={activeSettingsSection}
             token={token}
             user={user}
             isExternalUser={isExternalUser}
-            profileOpen={profileSettingsOpen}
-            mediaOpen={mediaSettingsOpen}
-            notificationOpen={notificationModalOpen}
             soundEnabled={soundEnabled}
             deferredInstallPrompt={deferredInstallPrompt}
-            onCloseProfile={() => setProfileSettingsOpen(false)}
-            onCloseMedia={() => setMediaSettingsOpen(false)}
-            onCloseNotifications={() => setNotificationModalOpen(false)}
+            exchangeAccount={mailDom.exchangeAccount}
+            exchangeInitialTab={mailDom.exchangeModalTab}
+            onClose={closeAllSettings}
             onUpdatedProfile={messenger.handleProfileUpdated}
             onToggleSound={messenger.handleToggleSoundNotifications}
             onClearInstallPrompt={onClearInstallPrompt}
+            onExchangeAccountChanged={(acc) => {
+              mailDom.setExchangeAccount(acc);
+              if (!acc) {
+                calendarDom.setExternalCalendarEvents([]);
+                mailDom.setMailMessages([]);
+                mailDom.setSelectedMailMessage(null);
+                mailDom.setUnreadInboxCount(0);
+              }
+            }}
+            onExchangeSyncCompleted={() => {
+              void meetingsDom.refreshMeetings(token);
+              if (effectiveNav === "calendar") calendarRefreshCbRef.current?.();
+              if (effectiveNav === "mail")
+                void mailDom.refreshMail(
+                  token,
+                  mailDom.mailFolder,
+                  mailDom.mailSearch.trim() || undefined,
+                );
+            }}
             onSwitchSettingsTab={handleSwitchSettingsTab}
           />
         </Suspense>
@@ -1954,7 +1918,7 @@ export function WorkspaceApp({
               !isExternalUser ? (uid) => void messenger.handleStartCallFromContact(uid) : undefined
             }
             onSendEmail={canSendMail ? mailDom.handleComposeToEmail : undefined}
-            onEditOwnProfile={() => setProfileSettingsOpen(true)}
+            onEditOwnProfile={() => handleSwitchSettingsTab("profile")}
           />
         </Suspense>
       )}
@@ -2094,38 +2058,6 @@ export function WorkspaceApp({
                   });
                 }}
                 onOpenFullForm={(d) => openDraftModal(d, d.startDate)}
-              />
-            </Suspense>
-          )}
-          {mailDom.exchangeModalOpen && (
-            <Suspense fallback={null}>
-              <ExchangeSettingsModal
-                open={mailDom.exchangeModalOpen}
-                onClose={() => mailDom.setExchangeModalOpen(false)}
-                token={token}
-                userEmail={user.email}
-                account={mailDom.exchangeAccount}
-                initialTab={mailDom.exchangeModalTab}
-                onSwitchSettingsTab={handleSwitchSettingsTab}
-                onAccountChanged={(acc) => {
-                  mailDom.setExchangeAccount(acc);
-                  if (!acc) {
-                    calendarDom.setExternalCalendarEvents([]);
-                    mailDom.setMailMessages([]);
-                    mailDom.setSelectedMailMessage(null);
-                    mailDom.setUnreadInboxCount(0);
-                  }
-                }}
-                onSyncCompleted={() => {
-                  void meetingsDom.refreshMeetings(token);
-                  if (effectiveNav === "calendar") calendarRefreshCbRef.current?.();
-                  if (effectiveNav === "mail")
-                    void mailDom.refreshMail(
-                      token,
-                      mailDom.mailFolder,
-                      mailDom.mailSearch.trim() || undefined,
-                    );
-                }}
               />
             </Suspense>
           )}

@@ -34,6 +34,13 @@ export function applyPrivacyMask(
       body: "Вам назначена новая встреча в LSM.Comms",
     };
   }
+  if (payload.type === "meeting_rescheduled") {
+    return {
+      ...payload,
+      title: "Встреча перенесена",
+      body: "Изменилось расписание встречи в LSM.Comms",
+    };
+  }
   const {
     senderId: _sid,
     senderName: _sn,

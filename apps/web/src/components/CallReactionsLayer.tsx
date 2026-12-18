@@ -47,6 +47,7 @@ export interface CallToastItem {
   message: string;
   tone?: CallToastTone;
   icon?: CallToastIcon;
+  action?: { label: string; onClick: () => void };
   onClick?: () => void;
 }
 
@@ -181,6 +182,20 @@ export function CallToastStack({
               </button>
             ) : (
               <div className="flex min-w-0 flex-1 items-start gap-2.5">{content}</div>
+            )}
+            {toast.action && (
+              <button
+                type="button"
+                data-testid="call-toast-action"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toast.action?.onClick();
+                  onDismiss?.(toast.id);
+                }}
+                className="shrink-0 rounded-lg border border-sky-400/40 bg-sky-500/20 px-2 py-0.5 text-[11px] font-semibold text-sky-200 transition hover:bg-sky-500/35 cursor-pointer"
+              >
+                {toast.action.label}
+              </button>
             )}
             {onDismiss && (
               <button

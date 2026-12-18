@@ -421,5 +421,7 @@ export function useDesktopUpdateModalProps() {
     onCheckDesktopUpdates: triggerCheckDesktopUpdates,
     checkingDesktopUpdates: modal.checkingDesktopUpdates,
     onOpenDesktopUpdater: openDesktopUpdater,
+    onDownloadDesktopUpdate: downloadDesktopUpdate,
+    onInstallDesktopUpdate: installDesktopUpdate,
   };
 }

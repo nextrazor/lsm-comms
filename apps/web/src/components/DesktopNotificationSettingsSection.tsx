@@ -10,6 +10,7 @@ import {
   Mic,
   Monitor,
   PhoneIncoming,
+  RotateCcw,
   Send,
   Shield,
 } from "lucide-react";
@@ -48,6 +49,7 @@ export function DesktopNotificationSettingsSection({
   const [osPerms, setOsPerms] = useState<DesktopOsPermissionsSnapshot | null>(null);
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [resettingScreen, setResettingScreen] = useState(false);
 
   const loadDesktopState = useCallback(async () => {
     if (!bridge) return;
@@ -65,6 +67,16 @@ export function DesktopNotificationSettingsSection({
 
   useEffect(() => {
     void loadDesktopState();
+    const handleFocus = () => void loadDesktopState();
+    const handleVisibility = () => {
+      if (!document.hidden) void loadDesktopState();
+    };
+    window.addEventListener("focus", handleFocus);
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      window.removeEventListener("focus", handleFocus);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
   }, [loadDesktopState]);
 
   if (!bridge) return null;
@@ -121,7 +133,38 @@ export function DesktopNotificationSettingsSection({
     }
   };
 
+  const handleResetMacScreen = async () => {
+    if (!bridge.resetOsScreenPermission) {
+      await bridge.openOsSettings?.("screen");
+      return;
+    }
+    setResettingScreen(true);
+    onError(null);
+    onStatusMessage(null);
+    try {
+      const res = await bridge.resetOsScreenPermission();
+      await loadDesktopState();
+      if (res.status === "granted") {
+        onStatusMessage("Доступ к записи экрана активен.");
+      } else if (res.ok) {
+        onStatusMessage(
+          "Старое разрешение сброшено. Включите LSM.Comms в Системных настройках macOS и перезапустите приложение.",
+        );
+      } else {
+        onError(
+          res.error ||
+            "Удалите LSM.Comms из списка «Запись экрана» кнопкой «−», добавьте заново и перезапустите приложение.",
+        );
+      }
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Не удалось обновить доступ к записи экрана");
+    } finally {
+      setResettingScreen(false);
+    }
+  };
+
   const isMac = (osPerms?.platform ?? bridge.platform) === "darwin";
+  const showMacScreenRecovery = Boolean(isMac && osPerms && osPerms.screen !== "granted");
 
   return (
     <>
@@ -264,7 +307,7 @@ export function DesktopNotificationSettingsSection({
                   label: "Запись экрана",
                   status: osPerms.screen,
                   icon: <Monitor className="h-3.5 w-3.5 text-violet-400" />,
-                  canPrompt: false,
+                  canPrompt: isMac && osPerms.screen !== "granted",
                 },
               ] as const
             ).map((item) => {
@@ -289,19 +332,24 @@ export function DesktopNotificationSettingsSection({
                       {st.label}
                     </span>
                   </div>
-                  <div className="flex gap-1.5">
+                  <div className="flex flex-wrap gap-1.5">
                     {item.canPrompt && (
                       <Button
                         variant="primary"
                         size="sm"
+                        loading={item.kind === "screen" && resettingScreen}
                         onClick={async () => {
-                          if (item.kind === "microphone" || item.kind === "camera") {
-                            await bridge.requestOsMediaAccess?.(item.kind);
-                            await loadDesktopState();
+                          if (item.kind === "screen") {
+                            await handleResetMacScreen();
+                            return;
                           }
+                          await bridge.requestOsMediaAccess?.(item.kind);
+                          await loadDesktopState();
                         }}
                       >
-                        Запросить
+                        {item.kind === "screen" && item.status !== "not-determined"
+                          ? "Обновить"
+                          : "Запросить"}
                       </Button>
                     )}
                     <Button
@@ -316,6 +364,26 @@ export function DesktopNotificationSettingsSection({
               );
             })}
           </div>
+          {showMacScreenRecovery && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200/90">
+              <span>
+                На macOS после обновления переключатель «Запись экрана» может выглядеть включённым,
+                но оставаться устаревшим. Нажмите «Обновить», включите LSM.Comms в настройках macOS
+                и перезапустите приложение.
+              </span>
+              {bridge.relaunchApp && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  data-testid="desktop-relaunch-app-btn"
+                  icon={<RotateCcw className="h-3.5 w-3.5" />}
+                  onClick={() => void bridge.relaunchApp?.()}
+                >
+                  Перезапустить
+                </Button>
+              )}
+            </div>
+          )}
         </SectionCard>
       )}
     </>

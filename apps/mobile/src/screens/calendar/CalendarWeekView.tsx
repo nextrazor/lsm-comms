@@ -1,7 +1,10 @@
 import {
+  CALENDAR_WEEK_HOUR_HEIGHT,
   type CalendarEventDTO,
+  computeWeekBlockGeometry,
   type ExchangeExternalEventDTO,
   formatTimeHM,
+  layoutWeekDayBlocks,
   splitIntervalIntoDaySegments,
   startOfIsoWeek,
   toDateKey,
@@ -16,7 +19,7 @@ const HOURS_OF_DAY = [
   0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
 ] as const;
 const TIME_COL_W = 50;
-const HOUR_HEIGHT = 56;
+const HOUR_HEIGHT = CALENDAR_WEEK_HOUR_HEIGHT;
 
 export interface CalendarWeekViewProps {
   anchorDate: Date;
@@ -209,24 +212,21 @@ export function CalendarWeekView({
                       </View>
                     ) : null}
 
-                    {blocks.map((blk) => {
-                      const ov = blocks.filter(
-                        (o) =>
-                          o.startMin < blk.startMin + blk.dur && o.startMin + o.dur > blk.startMin,
-                      );
-                      const count = Math.max(1, ov.length);
-                      const colIdx = Math.max(
-                        0,
-                        ov.findIndex((o) => o.id === blk.id),
-                      );
-                      const blkW = (dayColW - 4) / count;
-                      const blkL = 2 + colIdx * blkW;
-                      const blkTop = (blk.startMin / 60) * HOUR_HEIGHT;
-                      const maxBlkH = Math.max(16, ((1440 - blk.startMin) / 60) * HOUR_HEIGHT - 2);
-                      const blkH = Math.min(
-                        maxBlkH,
-                        Math.max(26, (blk.dur / 60) * HOUR_HEIGHT - 2),
-                      );
+                    {layoutWeekDayBlocks(blocks).map(({ block: blk, col, totalCols, colSpan }) => {
+                      const colW = (dayColW - 4) / Math.max(1, totalCols);
+                      const blkL = 2 + col * colW;
+                      const blkW = colSpan * colW;
+                      const geom = computeWeekBlockGeometry(blk.startMin, blk.dur, HOUR_HEIGHT);
+                      const blkTop = geom.top;
+                      const blkH = geom.height;
+                      const densityStyle =
+                        geom.density === "inline"
+                          ? s.eventBlkInline
+                          : geom.density === "compact"
+                            ? s.eventBlkCompact
+                            : geom.height < 64
+                              ? s.eventBlkMedium
+                              : s.eventBlkStandard;
                       const segRadii = {
                         ...(blk.isContinuation
                           ? { borderTopLeftRadius: 0, borderTopRightRadius: 0 }
@@ -242,12 +242,16 @@ export function CalendarWeekView({
                         const isNewHl = isHighlighted
                           ? isHighlighted("exchange", ext.ewsItemId, ext.isNew)
                           : Boolean(ext.isNew);
+                        const timeLabel = blk.isContinuation
+                          ? `↳ 00:00–${blk.continuesNextDay ? "24:00" : formatTimeHM(new Date(ext.endAt))}`
+                          : `${formatTimeHM(new Date(ext.startAt))}${blk.continuesNextDay ? " +1 д." : ""}`;
                         return (
                           <Pressable
                             key={blk.id}
                             onPress={() => onSelectExternalEvent(ext)}
                             style={[
                               s.eventBlk,
+                              densityStyle,
                               segRadii,
                               {
                                 top: blkTop,
@@ -264,26 +268,53 @@ export function CalendarWeekView({
                               },
                             ]}
                           >
-                            <Text
-                              style={[
-                                s.eventTime,
-                                TABULAR_NUMS,
-                                { color: selected ? "#ffffff" : colors.cyanText },
-                              ]}
-                              numberOfLines={1}
-                            >
-                              {isNewHl ? "★ " : ""}
-                              {blk.isContinuation
-                                ? `↳ 00:00–${blk.continuesNextDay ? "24:00" : formatTimeHM(new Date(ext.endAt))}`
-                                : `${formatTimeHM(new Date(ext.startAt))}${blk.continuesNextDay ? " +1 д." : ""}`}{" "}
-                              Outlook
-                            </Text>
-                            <Text
-                              style={[s.eventTitle, { color: selected ? "#ffffff" : colors.text }]}
-                              numberOfLines={2}
-                            >
-                              {ext.subject}
-                            </Text>
+                            {geom.density === "inline" ? (
+                              <>
+                                <Text
+                                  style={[
+                                    s.eventTimeInline,
+                                    TABULAR_NUMS,
+                                    { color: selected ? "#ffffff" : colors.cyanText },
+                                  ]}
+                                  numberOfLines={1}
+                                >
+                                  {isNewHl ? "★ " : ""}
+                                  {timeLabel}
+                                </Text>
+                                <Text
+                                  style={[
+                                    s.eventTitleInline,
+                                    { color: selected ? "#ffffff" : colors.text },
+                                  ]}
+                                  numberOfLines={1}
+                                >
+                                  {ext.subject}
+                                </Text>
+                              </>
+                            ) : (
+                              <>
+                                <Text
+                                  style={[
+                                    s.eventTime,
+                                    TABULAR_NUMS,
+                                    { color: selected ? "#ffffff" : colors.cyanText },
+                                  ]}
+                                  numberOfLines={1}
+                                >
+                                  {isNewHl ? "★ " : ""}
+                                  {timeLabel} Outlook
+                                </Text>
+                                <Text
+                                  style={[
+                                    s.eventTitle,
+                                    { color: selected ? "#ffffff" : colors.text },
+                                  ]}
+                                  numberOfLines={geom.titleMaxLines}
+                                >
+                                  {ext.subject}
+                                </Text>
+                              </>
+                            )}
                           </Pressable>
                         );
                       }
@@ -310,6 +341,9 @@ export function CalendarWeekView({
                               bd: colors.successBorder,
                               fg: colors.successText,
                             };
+                      const timeLabel = blk.isContinuation
+                        ? `↳ 00:00–${blk.continuesNextDay ? "24:00" : formatTimeHM(new Date(ev.endAt))}`
+                        : `${formatTimeHM(new Date(ev.startAt))}${blk.continuesNextDay ? " +1 д." : ""}`;
 
                       return (
                         <Pressable
@@ -317,6 +351,7 @@ export function CalendarWeekView({
                           onPress={() => onSelectEvent(ev)}
                           style={[
                             s.eventBlk,
+                            densityStyle,
                             segRadii,
                             {
                               top: blkTop,
@@ -333,24 +368,53 @@ export function CalendarWeekView({
                             },
                           ]}
                         >
-                          <Text
-                            style={[
-                              s.eventTime,
-                              TABULAR_NUMS,
-                              { color: selected ? "#ffffff" : tone.fg },
-                            ]}
-                            numberOfLines={1}
-                          >
-                            {blk.isContinuation
-                              ? `↳ 00:00–${blk.continuesNextDay ? "24:00" : formatTimeHM(new Date(ev.endAt))}`
-                              : `${formatTimeHM(new Date(ev.startAt))}${blk.continuesNextDay ? " +1 д." : ""}`}
-                          </Text>
-                          <Text
-                            style={[s.eventTitle, { color: selected ? "#ffffff" : colors.text }]}
-                            numberOfLines={2}
-                          >
-                            {ev.effectiveTitle}
-                          </Text>
+                          {geom.density === "inline" ? (
+                            <>
+                              <Text
+                                style={[
+                                  s.eventTimeInline,
+                                  TABULAR_NUMS,
+                                  { color: selected ? "#ffffff" : tone.fg },
+                                ]}
+                                numberOfLines={1}
+                              >
+                                {isNewHl ? "★ " : ""}
+                                {timeLabel}
+                              </Text>
+                              <Text
+                                style={[
+                                  s.eventTitleInline,
+                                  { color: selected ? "#ffffff" : colors.text },
+                                ]}
+                                numberOfLines={1}
+                              >
+                                {ev.effectiveTitle}
+                              </Text>
+                            </>
+                          ) : (
+                            <>
+                              <Text
+                                style={[
+                                  s.eventTime,
+                                  TABULAR_NUMS,
+                                  { color: selected ? "#ffffff" : tone.fg },
+                                ]}
+                                numberOfLines={1}
+                              >
+                                {isNewHl ? "★ " : ""}
+                                {timeLabel}
+                              </Text>
+                              <Text
+                                style={[
+                                  s.eventTitle,
+                                  { color: selected ? "#ffffff" : colors.text },
+                                ]}
+                                numberOfLines={geom.titleMaxLines}
+                              >
+                                {ev.effectiveTitle}
+                              </Text>
+                            </>
+                          )}
                         </Pressable>
                       );
                     })}
@@ -447,9 +511,28 @@ const useStyles = createThemedStyles((colors) => ({
     borderRadius: 8,
     borderWidth: 1,
     paddingHorizontal: 5,
-    paddingVertical: 3,
     overflow: "hidden",
   },
-  eventTime: { fontSize: 9.5, fontWeight: "700" },
+  eventBlkInline: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingVertical: 0,
+  },
+  eventBlkCompact: {
+    justifyContent: "flex-start",
+    paddingVertical: 2,
+  },
+  eventBlkMedium: {
+    justifyContent: "flex-start",
+    paddingVertical: 3,
+  },
+  eventBlkStandard: {
+    justifyContent: "flex-start",
+    paddingVertical: 4,
+  },
+  eventTime: { fontSize: 9.5, fontWeight: "700", lineHeight: 12 },
+  eventTimeInline: { fontSize: 9.5, fontWeight: "700", lineHeight: 12, flexShrink: 0 },
   eventTitle: { fontSize: 11, fontWeight: "700", lineHeight: 14 },
+  eventTitleInline: { fontSize: 11, fontWeight: "700", lineHeight: 13, flex: 1 },
 }));

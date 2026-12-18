@@ -117,7 +117,10 @@ import {
 import { clearPausedRecordingState } from "../services/meeting-empty-lifecycle.js";
 import {
   attachUnseenFlagToMeetings,
+  hasMeetingOtherAttendees,
   notifyNewInternalMeetingInvite,
+  recordAndNotifyMeetingRescheduled,
+  recordAndNotifyOccurrenceRescheduled,
 } from "../services/meeting-invite-notify.js";
 import {
   assertMeetingJoinable,
@@ -1174,14 +1177,14 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
     if (removedUserIds.length > 0)
       void clearUnseenMeetingForUsers("lsm", meeting.id, removedUserIds);
     if (scheduleChanged) {
-      const tz = normalizeTimezone(updatedMeeting.timezone);
-      const when = updatedMeeting.scheduledAt
-        ? `${fmtRuDateTime(updatedMeeting.scheduledAt, tz)} (${updatedMeeting.durationMinutes} мин${updatedMeeting.recurrence ? `, ${formatRecurrenceSummary(updatedMeeting.recurrence, updatedMeeting.scheduledAt.toISOString(), tz)}` : ""})`
-        : "без привязки к дате";
-      await postSystemMessage(
-        meeting.conversationId,
-        `Расписание встречи изменено пользователем ${auth.displayName}: ${when}.`,
-      );
+      await recordAndNotifyMeetingRescheduled({
+        previousMeeting: meeting,
+        updatedMeeting,
+        auth,
+        finalParticipantIds,
+        newlyAddedUserIds,
+        removedUserIds,
+      });
     }
     emitMeetingEventToUsers(affectedUserIds, "meeting:updated", meeting.id);
     if (participantsChanged)
@@ -1234,10 +1237,11 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
           .limit(1)
       )[0]
     ) {
-      const hasAttendees =
-        Array.from(finalParticipantIds).some((u) => u !== syncUserId) ||
-        (updatedMeeting.externalAttendeeEmails ?? []).length > 0 ||
-        (updatedMeeting.optionalExternalAttendeeEmails ?? []).length > 0;
+      const hasAttendees = hasMeetingOtherAttendees(
+        updatedMeeting,
+        finalParticipantIds,
+        syncUserId,
+      );
       const sendMode = resolveAntiSpamUpdateMode({
         notifyMode: data.notifyAttendees ?? "auto",
         scheduleChanged,
@@ -1311,16 +1315,24 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
           .where(eq(meetingOccurrenceOverrides.id, ex.id))
           .returning()
       : await db.insert(meetingOccurrenceOverrides).values(vals).returning();
-    const tz = normalizeTimezone(meeting.timezone);
-    if (effStart.getTime() !== origDate.getTime() || effDur !== meeting.durationMinutes) {
-      await postSystemMessage(
-        meeting.conversationId,
-        `Одна встреча серии от ${fmtRuDateTime(origDate, tz)} перенесена на ${fmtRuDateTime(effStart, tz)} (${effDur} мин) пользователем ${auth.displayName}.`,
-      );
-    }
+    const prevStart = ex?.overrideStartAt ?? origDate;
+    const prevDur = ex?.overrideDurationMinutes ?? meeting.durationMinutes;
     const affectedIds = await loadMeetingNotifySet(meeting, auth.sub);
+    if (ex?.isCancelled || effStart.getTime() !== prevStart.getTime() || effDur !== prevDur) {
+      await recordAndNotifyOccurrenceRescheduled({
+        meeting,
+        auth,
+        userIds: affectedIds,
+        originalStartAt: origDate,
+        previousStartAt: prevStart,
+        newStartAt: effStart,
+        durationMinutes: effDur,
+        occurrenceIndex: data.occurrenceIndex,
+        title: effTitle,
+      });
+    }
     const syncUid = meeting.createdById ?? auth.sub;
-    const notifyMode: ExchangeNotifyMode = Array.from(affectedIds).some((u) => u !== syncUid)
+    const notifyMode: ExchangeNotifyMode = hasMeetingOtherAttendees(meeting, affectedIds, syncUid)
       ? data.notifyAttendees
       : "none";
     const exchangeSync = await pushOccurrenceUpdateToExchange(
@@ -1398,7 +1410,7 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
       syncUid,
       meeting.id,
       data.occurrenceIndex,
-      Array.from(notifyIds).some((u) => u !== syncUid) ? data.notifyAttendees : "none",
+      hasMeetingOtherAttendees(meeting, notifyIds, syncUid) ? data.notifyAttendees : "none",
     ).catch((e) => ({ synced: false, error: e instanceof Error ? e.message : String(e) }));
     emitMeetingEventToUsers(notifyIds, "meeting:updated", meeting.id);
     return { ok: true, exchangeSync };
@@ -1413,7 +1425,7 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
         throw new HttpError(403, "Удалить встречу может только организатор или администратор");
       const notifyIds = await loadMeetingNotifySet(meeting, auth.sub);
       const parsedNotify = exchangeNotifyModeSchema.safeParse(request.query.notify);
-      const notifyMode: ExchangeNotifyMode = Array.from(notifyIds).some((u) => u !== auth.sub)
+      const notifyMode: ExchangeNotifyMode = hasMeetingOtherAttendees(meeting, notifyIds, auth.sub)
         ? parsedNotify.success
           ? parsedNotify.data
           : "auto"

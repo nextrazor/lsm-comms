@@ -44,6 +44,7 @@ import { AdminOidcSyncButton } from "./AdminOidcSyncButton";
 import { AdminQuotasTab } from "./AdminQuotasTab";
 import { AdminReleasesSummary } from "./AdminReleasesSummary";
 import { AdminSystemLoadTab } from "./AdminSystemLoadTab";
+import { AdminUsersInfoButton } from "./AdminUsersInfoButton";
 import {
   ADMIN_CLS,
   ADMIN_TAB_ITEMS,
@@ -565,6 +566,7 @@ export function AdminPanel({
                 }}
                 onError={(msg) => setError(msg)}
               />
+              <AdminUsersInfoButton />
             </div>
             {loading && usersList.length === 0 ? (
               <AdminTableSkeleton rows={5} />

@@ -1,5 +1,6 @@
 import {
   buildWhiteboardShareUrl,
+  WHITEBOARD_TRASH_RETENTION_DAYS,
   type WhiteboardSummaryDTO,
   type WhiteboardTemplateId,
 } from "@lsm/shared/client";
@@ -10,6 +11,7 @@ import { useTheme } from "../../lib/theme";
 import { Modal } from "../ui/Primitives";
 import { useWhiteboardRoom } from "./useWhiteboardRoom";
 import { WhiteboardCanvas, type WhiteboardCanvasHandle } from "./WhiteboardCanvas";
+import { WhiteboardConfirmDialog } from "./WhiteboardConfirmDialog";
 import { WhiteboardToolbar } from "./WhiteboardToolbar";
 
 function triggerBlobDownload(blob: Blob, filename: string): void {
@@ -47,6 +49,7 @@ export function MeetingWhiteboardStage(p: MeetingWhiteboardStageProps) {
   const [standaloneBoards, setStandaloneBoards] = useState<WhiteboardSummaryDTO[]>([]);
   const [loadingStandalone, setLoadingStandalone] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [pendingDeleteBoard, setPendingDeleteBoard] = useState<WhiteboardSummaryDTO | null>(null);
 
   const room = useWhiteboardRoom({
     token: p.token,
@@ -181,7 +184,10 @@ export function MeetingWhiteboardStage(p: MeetingWhiteboardStageProps) {
             onOpenAttachExisting={
               p.isEmployee && p.breakoutRoomId === null ? () => setAttachOpen(true) : undefined
             }
-            onDeleteTab={p.onDeleteBoard}
+            onDeleteTab={(boardId) => {
+              const target = p.boards.find((b) => b.id === boardId);
+              if (target) setPendingDeleteBoard(target);
+            }}
             onRenameBoard={handleRename}
             onToggleEditPolicy={() => void handleToggleLock()}
             collaborators={room.collaborators}
@@ -261,6 +267,30 @@ export function MeetingWhiteboardStage(p: MeetingWhiteboardStageProps) {
           </div>
         )}
       </Modal>
+
+      <WhiteboardConfirmDialog
+        open={Boolean(pendingDeleteBoard)}
+        cinemaDark
+        tone={pendingDeleteBoard?.scope === "breakout" ? "danger" : "warning"}
+        title={
+          pendingDeleteBoard?.scope === "standalone" ? "Убрать доску со встречи?" : "Удалить доску?"
+        }
+        message={
+          pendingDeleteBoard?.scope === "standalone"
+            ? `Доска «${pendingDeleteBoard.title}» будет откреплена от встречи, но сохранится в разделе «Доски».`
+            : pendingDeleteBoard?.scope === "meeting"
+              ? `Доска «${pendingDeleteBoard.title}» будет перемещена в корзину и удалена окончательно через ${WHITEBOARD_TRASH_RETENTION_DAYS} дней.`
+              : `Доска «${pendingDeleteBoard?.title ?? ""}» сессионного зала будет удалена.`
+        }
+        confirmLabel={pendingDeleteBoard?.scope === "standalone" ? "Убрать" : "Удалить"}
+        onCancel={() => setPendingDeleteBoard(null)}
+        onConfirm={() => {
+          if (!pendingDeleteBoard) return;
+          const id = pendingDeleteBoard.id;
+          setPendingDeleteBoard(null);
+          p.onDeleteBoard(id);
+        }}
+      />
     </div>
   );
 }

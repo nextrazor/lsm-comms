@@ -56,7 +56,9 @@ interface MeetingsScreenProps {
   }) => ReactNode;
 }
 
+const UPCOMING_SECTION_KEY = "lsm_meetings_upcoming_open";
 const RECURRING_POOL_KEY = "lsm_meetings_recurring_open";
+const PAST_SECTION_KEY = "lsm_meetings_past_open";
 
 type PreJoinTarget = { meeting?: MeetingSummary | null; meetingId?: string; inviteSlug?: string };
 
@@ -96,18 +98,28 @@ export function MeetingsScreen({
   const [editingMeeting, setEditingMeeting] = useState<MeetingSummary | null>(null);
   const [formDraft, setFormDraft] = useState<MeetingFormDraftInput | null>(null);
   const [aiModalVisible, setAiModalVisible] = useState(false);
+  const [savedUpcomingPref, setSavedUpcomingPref] = useState<boolean | null>(null);
   const [savedRecurringPref, setSavedRecurringPref] = useState<boolean | null>(null);
+  const [savedPastPref, setSavedPastPref] = useState<boolean | null>(null);
   const [showAllUpcoming, setShowAllUpcoming] = useState(false);
   const [showAllPast, setShowAllPast] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
-    void SecureStore.getItemAsync(RECURRING_POOL_KEY)
-      .then((v) => {
-        if (v === "1") setSavedRecurringPref(true);
-        else if (v === "0") setSavedRecurringPref(false);
-      })
-      .catch(() => {});
+    const parseBool = (v: string | null): boolean | null =>
+      v === "1" ? true : v === "0" ? false : null;
+    void Promise.all([
+      SecureStore.getItemAsync(UPCOMING_SECTION_KEY).catch(() => null),
+      SecureStore.getItemAsync(RECURRING_POOL_KEY).catch(() => null),
+      SecureStore.getItemAsync(PAST_SECTION_KEY).catch(() => null),
+    ]).then(([upVal, recVal, pastVal]) => {
+      const up = parseBool(upVal);
+      const rec = parseBool(recVal);
+      const past = parseBool(pastVal);
+      if (up !== null) setSavedUpcomingPref(up);
+      if (rec !== null) setSavedRecurringPref(rec);
+      if (past !== null) setSavedPastPref(past);
+    });
   }, []);
 
   useEffect(() => {
@@ -130,12 +142,26 @@ export function MeetingsScreen({
     [meetings, nowMs, timezone, normSearch],
   );
 
+  const upcomingOpen = savedUpcomingPref ?? false;
   const recurringOpen = savedRecurringPref ?? false;
+  const pastOpen = savedPastPref ?? false;
+
+  const toggleUpcoming = () => {
+    const next = !upcomingOpen;
+    setSavedUpcomingPref(next);
+    void SecureStore.setItemAsync(UPCOMING_SECTION_KEY, next ? "1" : "0").catch(() => {});
+  };
 
   const toggleRecurring = () => {
     const next = !recurringOpen;
     setSavedRecurringPref(next);
     void SecureStore.setItemAsync(RECURRING_POOL_KEY, next ? "1" : "0").catch(() => {});
+  };
+
+  const togglePast = () => {
+    const next = !pastOpen;
+    setSavedPastPref(next);
+    void SecureStore.setItemAsync(PAST_SECTION_KEY, next ? "1" : "0").catch(() => {});
   };
 
   const todayHeaderDate = useMemo(
@@ -362,8 +388,12 @@ export function MeetingsScreen({
               nowMs={nowMs}
               timezone={timezone}
               isAdmin={currentUserRole === "admin"}
+              upcomingOpen={upcomingOpen}
+              onToggleUpcoming={toggleUpcoming}
               recurringOpen={recurringOpen}
               onToggleRecurring={toggleRecurring}
+              pastOpen={pastOpen}
+              onTogglePast={togglePast}
               showAllUpcoming={showAllUpcoming}
               onToggleShowAllUpcoming={() => setShowAllUpcoming((v) => !v)}
               showAllPast={showAllPast}

@@ -5,6 +5,7 @@ import {
   formatMeetingCountdownLabel,
   formatMeetingRelativeDay,
   formatMeetingTimeHM,
+  formatUpcomingMeetingsTitle,
   getPrimaryVisibleMeeting,
   hasMeetingArtifacts,
   isEmptyEndedInstantMeeting,
@@ -286,8 +287,9 @@ test("organizes meetings into activeNow, plannedToday, upcoming, recurringPool (
   assert.equal(org.plannedToday[0]?.isOpenForJoin, true);
   assert.deepEqual(
     org.upcoming.map((e) => e.meeting.id),
-    ["tomorrow-oneoff", "recurring-monday"],
+    ["tomorrow-oneoff"],
   );
+  assert.equal(org.upcomingDayIso, "2026-12-19T09:00:00.000Z");
   assert.deepEqual(
     org.recurringPool.map((e) => e.meeting.id),
     ["recurring-daily", "recurring-monday"],
@@ -447,6 +449,19 @@ test("formatting helpers produce crisp Russian time, day, countdown, and duratio
     formatMeetingCountdownLabel({ isLiveNow: false, isOpenForJoin: true, minutesUntilStart: 12 }),
     "Через 12 мин",
   );
+  assert.equal(
+    formatUpcomingMeetingsTitle("2026-12-19T09:00:00.000Z", nowMs, "Europe/Moscow"),
+    "Предстоящие · завтра, 19 дек",
+  );
+  assert.equal(
+    formatUpcomingMeetingsTitle("2026-12-21T07:00:00.000Z", nowMs, "Europe/Moscow"),
+    "Предстоящие · пн, 21 дек",
+  );
+  assert.equal(
+    formatUpcomingMeetingsTitle("2027-01-05T09:00:00.000Z", nowMs, "Europe/Moscow"),
+    "Предстоящие · вт, 5 янв 2027",
+  );
+  assert.equal(formatUpcomingMeetingsTitle(null, nowMs, "Europe/Moscow"), "Предстоящие");
   assert.equal(formatCallDurationShort(42), "42 сек");
   assert.equal(formatCallDurationShort(780), "13 мин");
   assert.equal(formatCallDurationShort(3900), "1 ч 5 мин");
@@ -555,4 +570,59 @@ test("rescheduled overrides, all-cancelled future series, external attendees, an
   assert.equal(org.plannedToday[0]?.effectiveDurationMinutes, 45);
   assert.ok(!org.recurringPool.some((e) => e.meeting.id === "all-cancelled-future"));
   assert.ok(!org.upcoming.some((e) => e.meeting.id === "all-cancelled-future"));
+});
+
+test("caps upcoming to next day with meetings outside search, and searches across all future days", () => {
+  // 2026-12-18 11:00 UTC = 14:00 MSK (Friday); weekend has no meetings
+  const nowMs = Date.parse("2026-12-18T11:00:00.000Z");
+  const monMorning = makeMeeting({
+    id: "mon-1",
+    title: "Синк понедельника",
+    scheduledAt: "2026-12-21T07:00:00.000Z", // Mon 10:00 MSK
+  });
+  const monEvening = makeMeeting({
+    id: "mon-2",
+    title: "Синк архитектуры",
+    scheduledAt: "2026-12-21T16:30:00.000Z", // Mon 19:30 MSK
+  });
+  const wedLater = makeMeeting({
+    id: "wed-1",
+    title: "Синк среды",
+    scheduledAt: "2026-12-23T09:00:00.000Z", // Wed 12:00 MSK
+  });
+
+  const browse = organizeMeetingsList([wedLater, monEvening, monMorning], {
+    nowMs,
+    timezone: "Europe/Moscow",
+  });
+  assert.deepEqual(
+    browse.upcoming.map((e) => e.meeting.id),
+    ["mon-1", "mon-2"],
+  );
+  assert.equal(browse.upcomingDayIso, "2026-12-21T07:00:00.000Z");
+  assert.equal(browse.totalVisibleCount, 2);
+
+  // Search spans all future days and drops single-day header date when multi-day
+  const multiDaySearch = organizeMeetingsList([wedLater, monEvening, monMorning], {
+    nowMs,
+    timezone: "Europe/Moscow",
+    searchQuery: "синк",
+  });
+  assert.deepEqual(
+    multiDaySearch.upcoming.map((e) => e.meeting.id),
+    ["mon-1", "mon-2", "wed-1"],
+  );
+  assert.equal(multiDaySearch.upcomingDayIso, null);
+
+  // Search matching a single future day preserves that day's ISO
+  const singleDaySearch = organizeMeetingsList([wedLater, monEvening, monMorning], {
+    nowMs,
+    timezone: "Europe/Moscow",
+    searchQuery: "среды",
+  });
+  assert.deepEqual(
+    singleDaySearch.upcoming.map((e) => e.meeting.id),
+    ["wed-1"],
+  );
+  assert.equal(singleDaySearch.upcomingDayIso, "2026-12-23T09:00:00.000Z");
 });

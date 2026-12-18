@@ -20,6 +20,7 @@ import {
   stopWhiteboardTimers,
   updateWhiteboardFollowViewport,
 } from "../src/services/whiteboard-state.js";
+import { computeWhiteboardTrashCutoff } from "../src/services/whiteboard-trash.js";
 
 function makeBoardRow(overrides: Partial<WhiteboardRow> = {}): WhiteboardRow {
   const now = new Date("2026-12-17T10:00:00.000Z");
@@ -38,6 +39,8 @@ function makeBoardRow(overrides: Partial<WhiteboardRow> = {}): WhiteboardRow {
     lastEditedById: null,
     lastEditedByName: null,
     lastEditedAt: null,
+    deletedAt: null,
+    deletedById: null,
     createdAt: now,
     updatedAt: now,
     ...overrides,
@@ -344,4 +347,11 @@ test("whiteboard/state: manages LWW deltas, collaborators, edit-rights refresh, 
   assert.equal(leftLeader.followCleared, true);
   assert.equal(leftLeader.followState.active, false);
   assert.equal(leftLeader.collaborators.length, 1);
+});
+
+test("whiteboard/trash: computes exact 30-day auto-purge cutoff", () => {
+  const now = new Date("2026-12-31T15:30:00.000Z");
+  const cutoff = computeWhiteboardTrashCutoff(now);
+  assert.equal(cutoff.toISOString(), "2026-12-01T15:30:00.000Z");
+  assert.equal(now.getTime() - cutoff.getTime(), 30 * 24 * 60 * 60 * 1000);
 });

@@ -6,6 +6,9 @@ import {
   getCalendarEventPillClass,
   getCalendarOutlookBlockClass,
   getCalendarOutlookPillClass,
+  getWeekBlockTitleClampClass,
+  NEW_MEETING_HIGHLIGHT_RING,
+  NEW_MEETING_PILL_HIGHLIGHT_RING,
   resolveCalendarEventTone,
 } from "../src/components/calendar/calendarHelpers.js";
 import {
@@ -156,6 +159,31 @@ test("calendar event markers keep high-contrast dark ink in light mode and dark:
   ]) {
     assert.match(cls, /\btext-white\b/);
   }
+});
+
+test("calendar highlight and selection rings stay inset so overflow containers never clip them", () => {
+  for (const cls of [
+    NEW_MEETING_HIGHLIGHT_RING,
+    NEW_MEETING_PILL_HIGHLIGHT_RING,
+    getCalendarEventPillClass("selected"),
+    getCalendarOutlookPillClass(true),
+  ]) {
+    assert.match(cls, /\bring-inset\b/, `expected inset ring in "${cls}"`);
+    assert.doesNotMatch(
+      cls,
+      /\bshadow-\[(?!inset_)/,
+      `outer box-shadow in "${cls}" would bleed or clip in overflow containers`,
+    );
+  }
+});
+
+test("getWeekBlockTitleClampClass maps line budgets to static Tailwind clamp utilities", () => {
+  assert.equal(getWeekBlockTitleClampClass(0), "truncate");
+  assert.equal(getWeekBlockTitleClampClass(1), "truncate");
+  assert.equal(getWeekBlockTitleClampClass(2), "line-clamp-2 break-words");
+  assert.equal(getWeekBlockTitleClampClass(3), "line-clamp-3 break-words");
+  assert.equal(getWeekBlockTitleClampClass(5), "line-clamp-5 break-words");
+  assert.equal(getWeekBlockTitleClampClass(9), "line-clamp-6 break-words");
 });
 
 test("index.css light-mode safeguards cover text-*-50 shades and calendar solid fills", () => {

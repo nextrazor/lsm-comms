@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   WHITEBOARD_ACCESS_POLICIES,
   WHITEBOARD_EDIT_POLICIES,
+  WHITEBOARD_FOLDER_COLORS,
   WHITEBOARD_MAX_ELEMENTS,
   WHITEBOARD_TEMPLATE_IDS,
 } from "./whiteboard-types.js";
@@ -9,6 +10,7 @@ import {
 export const whiteboardEditPolicySchema = z.enum(WHITEBOARD_EDIT_POLICIES);
 export const whiteboardAccessPolicySchema = z.enum(WHITEBOARD_ACCESS_POLICIES);
 export const whiteboardTemplateIdSchema = z.enum(WHITEBOARD_TEMPLATE_IDS);
+export const whiteboardFolderColorSchema = z.enum(WHITEBOARD_FOLDER_COLORS);
 
 export const whiteboardElementSchema = z
   .object({
@@ -45,12 +47,28 @@ export const createWhiteboardSchema = z.object({
   templateId: whiteboardTemplateIdSchema.optional(),
   editPolicy: whiteboardEditPolicySchema.optional(),
   accessPolicy: whiteboardAccessPolicySchema.optional(),
+  folderId: z.string().uuid().nullable().optional(),
 });
 
 export const updateWhiteboardSchema = z.object({
   title: z.string().trim().min(1, "Название не может быть пустым").max(160).optional(),
   editPolicy: whiteboardEditPolicySchema.optional(),
   accessPolicy: whiteboardAccessPolicySchema.optional(),
+});
+
+export const createWhiteboardFolderSchema = z.object({
+  name: z.string().trim().min(1, "Введите название папки").max(80),
+  color: whiteboardFolderColorSchema.optional(),
+});
+
+export const updateWhiteboardFolderSchema = z.object({
+  name: z.string().trim().min(1, "Название папки не может быть пустым").max(80).optional(),
+  color: whiteboardFolderColorSchema.optional(),
+  sortOrder: z.number().int().min(0).max(10_000).optional(),
+});
+
+export const moveWhiteboardToFolderSchema = z.object({
+  folderId: z.string().uuid().nullable(),
 });
 
 export const attachMeetingWhiteboardSchema = z.object({
@@ -119,6 +137,9 @@ export const egressWhiteboardAuthSchema = z.object({
 
 export type CreateWhiteboardInput = z.infer<typeof createWhiteboardSchema>;
 export type UpdateWhiteboardInput = z.infer<typeof updateWhiteboardSchema>;
+export type CreateWhiteboardFolderInput = z.infer<typeof createWhiteboardFolderSchema>;
+export type UpdateWhiteboardFolderInput = z.infer<typeof updateWhiteboardFolderSchema>;
+export type MoveWhiteboardToFolderInput = z.infer<typeof moveWhiteboardToFolderSchema>;
 export type AttachMeetingWhiteboardInput = z.infer<typeof attachMeetingWhiteboardSchema>;
 export type SetMeetingWhiteboardStageInput = z.infer<typeof setMeetingWhiteboardStageSchema>;
 export type ShareWhiteboardToChatInput = z.infer<typeof shareWhiteboardToChatSchema>;

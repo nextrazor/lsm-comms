@@ -3,9 +3,54 @@ import { db } from "../db/index.js";
 import { callSessions, exchangeExternalEvents, exchangeMeetingLinks } from "../db/schema.js";
 import { type EwsCalendarEventItem, ewsFindCalendarEvents } from "./ews.js";
 import { runExchangeSyncForUser } from "./exchange-sync.js";
-import { notifyNewExchangeMeetings } from "./meeting-invite-notify.js";
+import {
+  notifyNewExchangeMeetings,
+  notifyRescheduledExchangeMeetings,
+  type RescheduledExchangeEvent,
+} from "./meeting-invite-notify.js";
 
 const INVITE_SLUG_REGEX = /\/m\/([a-z0-9-]{6,32})/i;
+
+export function findRescheduledExchangeEvents(params: {
+  existingById: ReadonlyMap<
+    string,
+    Pick<typeof exchangeExternalEvents.$inferSelect, "startAt" | "endAt" | "isCancelled">
+  >;
+  nextEvents: ReadonlyArray<EwsCalendarEventItem>;
+  insertedIdByEwsId: ReadonlyMap<string, string>;
+  selfEmail: string;
+  nowMs: number;
+}): RescheduledExchangeEvent[] {
+  const { existingById, nextEvents, insertedIdByEwsId, selfEmail, nowMs } = params;
+  const out: RescheduledExchangeEvent[] = [];
+  for (const ev of nextEvents) {
+    const prev = existingById.get(ev.ewsItemId);
+    if (!prev || ev.isCancelled) continue;
+    const nextStartMs = Date.parse(ev.startAt);
+    const nextEndMs = Date.parse(ev.endAt);
+    if (!Number.isFinite(nextStartMs) || !Number.isFinite(nextEndMs) || nextEndMs <= nowMs) {
+      continue;
+    }
+    const resp = ev.myResponseType?.trim().toLowerCase();
+    if (resp === "decline" || resp === "organizer") continue;
+    if (ev.organizerEmail && ev.organizerEmail.trim().toLowerCase() === selfEmail) continue;
+    if (prev.startAt.getTime() === nextStartMs && prev.endAt.getTime() === nextEndMs) continue;
+    out.push({
+      id: insertedIdByEwsId.get(ev.ewsItemId),
+      ewsItemId: ev.ewsItemId,
+      subject: ev.subject,
+      startAt: ev.startAt,
+      endAt: ev.endAt,
+      previousStartAt: prev.startAt.toISOString(),
+      previousEndAt: prev.endAt.toISOString(),
+      location: ev.location,
+      organizerName: ev.organizerName,
+      organizerEmail: ev.organizerEmail,
+      isRecurring: ev.isRecurring,
+    });
+  }
+  return out;
+}
 
 export async function syncUserCalendarFromExchange(
   userId: string,
@@ -195,6 +240,16 @@ export async function syncUserCalendarFromExchange(
         }));
       if (newlyAdded.length > 0) {
         await notifyNewExchangeMeetings(userId, newlyAdded).catch(() => {});
+      }
+      const rescheduled = findRescheduledExchangeEvents({
+        existingById,
+        nextEvents: filtered,
+        insertedIdByEwsId,
+        selfEmail,
+        nowMs: now,
+      });
+      if (rescheduled.length > 0) {
+        await notifyRescheduledExchangeMeetings(userId, rescheduled).catch(() => {});
       }
     }
     return {

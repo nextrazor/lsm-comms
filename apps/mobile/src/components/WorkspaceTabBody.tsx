@@ -10,9 +10,27 @@ import { MailScreen } from "../screens/mail/MailScreen";
 import { WhiteboardsScreen } from "../screens/WhiteboardsScreen";
 import { saveStoredUser } from "../storage";
 import type { ActiveCallState, MeetingSummary, PublicUser } from "../types";
+import type { ToastKind } from "../ui";
 import type { MeetingFormDraftInput } from "./meeting/MeetingFormModal";
 import { createMeetingAvailabilityRenderers } from "./meeting/meetingAvailabilitySlots";
 import type { MobileNavSection } from "./shell/MobileBottomNav";
+
+export type WorkspaceTabToastInput =
+  | string
+  | {
+      title: string;
+      body?: string;
+      kind?: ToastKind;
+      durationMs?: number;
+      actionLabel?: string;
+      onAction?: () => void;
+    };
+
+export function toInAppToastInput(toast: WorkspaceTabToastInput) {
+  return typeof toast === "string"
+    ? { title: toast, kind: "info" as const }
+    : { ...toast, kind: toast.kind ?? ("info" as const) };
+}
 
 export function WorkspaceTabBody({
   effectiveNav,
@@ -64,7 +82,7 @@ export function WorkspaceTabBody({
   }) => void;
   onOpenAiMeeting: () => void;
   onOpenChatFromOutside: (convId: string) => void;
-  onShowToast: (title: string) => void;
+  onShowToast: (toast: WorkspaceTabToastInput) => void;
   onRefreshWorkspace: () => Promise<void>;
 }) {
   const exchangeConnected = domain.exchangeAccount?.status === "connected";

@@ -287,4 +287,189 @@ if (!pgUnavailable) {
       await app.close();
     }
   });
+
+  test("PostgreSQL + Fastify: rescheduling meeting or recurring occurrence creates meeting_rescheduled notifications", async () => {
+    await ensureMessageFormattingAndQuoteColumns();
+    await ensureMeetingReminderTables();
+
+    const suffix = randomUUID().slice(0, 8);
+    const [organizer, participant, newcomer] = await db
+      .insert(users)
+      .values([
+        {
+          email: `res-org-${suffix}@example.test`,
+          displayName: `Орг ${suffix}`,
+          role: "employee",
+        },
+        {
+          email: `res-part-${suffix}@example.test`,
+          displayName: `Участник ${suffix}`,
+          role: "employee",
+        },
+        {
+          email: `res-new-${suffix}@example.test`,
+          displayName: `Новый ${suffix}`,
+          role: "employee",
+        },
+      ])
+      .returning();
+    assert.ok(organizer && participant && newcomer);
+    createdUserIds.push(organizer.id, participant.id, newcomer.id);
+
+    const orgToken = await signUserToken({
+      id: organizer.id,
+      role: organizer.role,
+      displayName: organizer.displayName,
+    });
+
+    const app = Fastify();
+    app.setErrorHandler((err, _req, reply) => {
+      if (err instanceof HttpError) return reply.code(err.statusCode).send({ error: err.message });
+      return reply.code(500).send({ error: err instanceof Error ? err.message : String(err) });
+    });
+    await registerNotificationRoutes(app);
+    await registerMeetingRoutes(app);
+    await app.ready();
+
+    try {
+      const start1 = new Date(Date.now() + 2 * 3_600_000);
+      const start2 = new Date(Date.now() + 5 * 3_600_000);
+      const createRes = await app.inject({
+        method: "POST",
+        url: "/api/v1/meetings",
+        headers: { authorization: `Bearer ${orgToken}` },
+        payload: {
+          title: `Релиз ${suffix}`,
+          scheduledAt: start1.toISOString(),
+          durationMinutes: 60,
+          timezone: "Europe/Moscow",
+          participantIds: [participant.id],
+          recurrence: { frequency: "weekly", interval: 1, endType: "never" },
+          syncToExchange: false,
+        },
+      });
+      assert.equal(createRes.statusCode, 201);
+      const created = createRes.json().meeting as { id: string; conversationId: string };
+      createdConvIds.push(created.conversationId);
+
+      // Title-only edit must NOT create meeting_rescheduled
+      const titleOnlyRes = await app.inject({
+        method: "PATCH",
+        url: `/api/v1/meetings/${created.id}`,
+        headers: { authorization: `Bearer ${orgToken}` },
+        payload: { title: `Релиз обновлён ${suffix}` },
+      });
+      assert.equal(titleOnlyRes.statusCode, 200);
+      const afterTitleOnly = await db
+        .select()
+        .from(userNotifications)
+        .where(
+          and(
+            eq(userNotifications.userId, participant.id),
+            eq(userNotifications.type, "meeting_rescheduled"),
+          ),
+        );
+      assert.equal(afterTitleOnly.length, 0);
+
+      // Reschedule series + add newcomer at the same time:
+      // participant gets meeting_rescheduled, newcomer gets meeting_invited (not meeting_rescheduled), organizer gets none.
+      const patchRes = await app.inject({
+        method: "PATCH",
+        url: `/api/v1/meetings/${created.id}`,
+        headers: { authorization: `Bearer ${orgToken}` },
+        payload: {
+          scheduledAt: start2.toISOString(),
+          durationMinutes: 45,
+          participantIds: [participant.id, newcomer.id],
+        },
+      });
+      assert.equal(patchRes.statusCode, 200);
+
+      const [partNotifs, newNotifs, orgNotifs] = await Promise.all([
+        db
+          .select()
+          .from(userNotifications)
+          .where(
+            and(
+              eq(userNotifications.userId, participant.id),
+              eq(userNotifications.type, "meeting_rescheduled"),
+            ),
+          ),
+        db.select().from(userNotifications).where(eq(userNotifications.userId, newcomer.id)),
+        db
+          .select()
+          .from(userNotifications)
+          .where(
+            and(
+              eq(userNotifications.userId, organizer.id),
+              eq(userNotifications.type, "meeting_rescheduled"),
+            ),
+          ),
+      ]);
+      assert.equal(partNotifs.length, 1);
+      const firstPartNotif = partNotifs[0];
+      assert.ok(firstPartNotif);
+      assert.equal(firstPartNotif.title, "Встреча перенесена");
+      const firstPayload = firstPartNotif.payload as { meetingId?: string; startAt?: string };
+      assert.equal(firstPayload.meetingId, created.id);
+      assert.equal(firstPayload.startAt, start2.toISOString());
+      assert.equal(newNotifs.filter((n) => n.type === "meeting_invited").length, 1);
+      assert.equal(newNotifs.filter((n) => n.type === "meeting_rescheduled").length, 0);
+      assert.equal(orgNotifs.length, 0);
+
+      // Reschedule a single occurrence (twice: first away from start2, then back to start2)
+      const occNewStart = new Date(start2.getTime() + 90 * 60_000);
+      const occRes1 = await app.inject({
+        method: "PATCH",
+        url: `/api/v1/meetings/${created.id}/occurrences`,
+        headers: { authorization: `Bearer ${orgToken}` },
+        payload: {
+          originalStartAt: start2.toISOString(),
+          occurrenceIndex: 0,
+          newStartAt: occNewStart.toISOString(),
+          durationMinutes: 30,
+        },
+      });
+      assert.equal(occRes1.statusCode, 200);
+
+      const occRes2 = await app.inject({
+        method: "PATCH",
+        url: `/api/v1/meetings/${created.id}/occurrences`,
+        headers: { authorization: `Bearer ${orgToken}` },
+        payload: {
+          originalStartAt: start2.toISOString(),
+          occurrenceIndex: 0,
+          newStartAt: start2.toISOString(),
+          durationMinutes: 45,
+        },
+      });
+      assert.equal(occRes2.statusCode, 200);
+
+      const allPartResched = await db
+        .select()
+        .from(userNotifications)
+        .where(
+          and(
+            eq(userNotifications.userId, participant.id),
+            eq(userNotifications.type, "meeting_rescheduled"),
+          ),
+        );
+      assert.equal(allPartResched.length, 3);
+
+      const newPartResched = await db
+        .select()
+        .from(userNotifications)
+        .where(
+          and(
+            eq(userNotifications.userId, newcomer.id),
+            eq(userNotifications.type, "meeting_rescheduled"),
+          ),
+        );
+      assert.equal(newPartResched.length, 2);
+
+      await db.delete(callSessions).where(eq(callSessions.id, created.id));
+    } finally {
+      await app.close();
+    }
+  });
 }

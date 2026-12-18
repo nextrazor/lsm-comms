@@ -4,7 +4,7 @@ import {
   groupCalendarEventsByDay,
   type MeetingSummary,
 } from "@lsm/shared/client";
-import { ChevronLeft, ChevronRight, Repeat, Video } from "lucide-react";
+import { ChevronLeft, ChevronRight, Video } from "lucide-react";
 import { useMemo } from "react";
 import { type CalendarScope, toDateKey } from "../../lib/calendarViewMode";
 import { formatTimeHM, formatZonedHM, getBrowserTimezone } from "../../lib/dateTime";
@@ -161,10 +161,10 @@ export function CalendarSidebar({
         </div>
       </div>
       <div className="flex flex-1 min-h-0 flex-col">
-        <div className="px-3.5 pt-2.5 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-fg-muted">
+        <div className="px-3.5 pt-2.5 pb-1 text-[11px] font-semibold uppercase tracking-wider text-fg-muted">
           Ближайшие встречи
         </div>
-        <div className="lsm-scroll flex-1 overflow-y-auto px-2 pb-3 space-y-1.5">
+        <div className="lsm-scroll flex-1 overflow-y-auto px-2.5 pt-1 pb-3 space-y-2">
           {upcomingMixed.length === 0 ? (
             <div className="px-3 py-6 text-center text-xs text-fg-dim">
               В выбранном периоде нет предстоящих встреч.
@@ -186,22 +186,24 @@ export function CalendarSidebar({
                     type="button"
                     data-new-meeting={isHl ? "true" : undefined}
                     onClick={() => onSelectExternalEvent(ext)}
-                    className={`block w-full text-left cursor-pointer rounded-xl border p-2.5 transition ${isHl ? NEW_MEETING_HIGHLIGHT_RING : ""} ${selectedExternalEventId === ext.id ? "border-cyan-400 bg-cyan-100 dark:border-cyan-400/60 dark:bg-cyan-900/45" : "border-cyan-200 bg-cyan-50 hover:bg-cyan-100/80 dark:border-cyan-500/20 dark:bg-cyan-950/25 dark:hover:bg-cyan-950/45"}`}
+                    className={`flex w-full items-stretch justify-between gap-2 text-left cursor-pointer rounded-xl border p-2.5 transition ${isHl ? NEW_MEETING_HIGHLIGHT_RING : ""} ${selectedExternalEventId === ext.id ? "border-cyan-400 bg-cyan-100 dark:border-cyan-400/60 dark:bg-cyan-900/45" : "border-cyan-200 bg-cyan-50 hover:bg-cyan-100/80 dark:border-cyan-500/20 dark:bg-cyan-950/25 dark:hover:bg-cyan-950/45"}`}
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <span className="truncate text-xs font-semibold text-cyan-950 dark:text-cyan-50">
+                    <div className="min-w-0 flex-1">
+                      <span className="line-clamp-2 text-xs font-semibold leading-snug text-cyan-950 dark:text-cyan-50">
                         {ext.subject}
                       </span>
-                      <div className="flex items-center gap-1 shrink-0">
+                    </div>
+                    <div className="flex shrink-0 flex-col items-end justify-between gap-1.5">
+                      <span className="whitespace-nowrap text-[11px] leading-tight text-fg-muted tabular-nums">
+                        {start.toLocaleDateString("ru-RU", { day: "2-digit", month: "short" })} •{" "}
+                        {formatTimeHM(start)}
+                      </span>
+                      <div className="flex items-center gap-1">
                         {isHl && <CalendarNewBadge />}
                         <span className="rounded bg-cyan-200/80 px-1.5 py-0.5 text-[9px] font-semibold text-cyan-900 dark:bg-cyan-500/20 dark:text-cyan-300">
                           Outlook
                         </span>
                       </div>
-                    </div>
-                    <div className="mt-1 text-[11px] text-fg-muted">
-                      {start.toLocaleDateString("ru-RU", { day: "2-digit", month: "short" })} •{" "}
-                      {formatTimeHM(start)}
                     </div>
                   </button>
                 );
@@ -218,30 +220,23 @@ export function CalendarSidebar({
                 <div
                   key={ev.occurrenceId}
                   data-new-meeting={isHl ? "true" : undefined}
-                  className={`relative rounded-xl border p-2.5 transition ${isHl ? NEW_MEETING_HIGHLIGHT_RING : ""} ${selectedOccurrenceId === ev.occurrenceId ? "border-accent/55 bg-selection/85" : "border-line bg-surface-elevated/75 hover:bg-surface-elevated"}`}
+                  className={`flex items-stretch justify-between gap-2 rounded-xl border p-2.5 transition ${isHl ? NEW_MEETING_HIGHLIGHT_RING : ""} ${selectedOccurrenceId === ev.occurrenceId ? "border-accent/55 bg-selection/85" : "border-line bg-surface-elevated/75 hover:bg-surface-elevated"}`}
                 >
                   <button
                     type="button"
                     onClick={() => onSelectEvent(ev)}
-                    className="block w-full text-left cursor-pointer"
+                    className="flex min-w-0 flex-1 flex-col justify-start text-left cursor-pointer"
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <span className="truncate text-xs font-semibold text-fg">
-                        {ev.effectiveTitle}
-                      </span>
-                      <div className="flex items-center gap-1 shrink-0 mt-0.5">
-                        {isHl && <CalendarNewBadge />}
-                        {ev.isModifiedOccurrence && (
-                          <span
-                            className="h-1.5 w-1.5 rounded-full bg-amber-500 dark:bg-amber-400"
-                            title="Перенесена"
-                          />
-                        )}
-                        {ev.isRecurring && <Repeat className="h-3 w-3 text-accent" />}
-                      </div>
-                    </div>
-                    <div
-                      className="mt-1 pr-14 text-[11px] text-fg-muted"
+                    <span className="line-clamp-2 text-xs font-semibold leading-snug text-fg">
+                      {ev.effectiveTitle}
+                    </span>
+                  </button>
+                  <div className="flex shrink-0 flex-col items-end justify-between gap-1.5">
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      onClick={() => onSelectEvent(ev)}
+                      className="cursor-pointer whitespace-nowrap text-right text-[11px] leading-tight text-fg-muted tabular-nums"
                       title={
                         ev.meeting.timezone && ev.meeting.timezone !== browserTz
                           ? `По времени встречи: ${formatZonedHM(ev.startAt, ev.meeting.timezone)} (${ev.meeting.timezone})`
@@ -253,16 +248,25 @@ export function CalendarSidebar({
                       {ev.meeting.timezone && ev.meeting.timezone !== browserTz ? (
                         <span className="ml-1 text-[10px] text-fg-dim">местн.</span>
                       ) : null}
+                    </button>
+                    <div className="flex items-center gap-1.5">
+                      {isHl && <CalendarNewBadge />}
+                      {ev.isModifiedOccurrence && (
+                        <span
+                          className="h-1.5 w-1.5 rounded-full bg-amber-500 dark:bg-amber-400"
+                          title="Перенесена"
+                        />
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => onJoinMeeting(ev.meeting)}
+                        className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-accent/30 bg-accent-soft px-1.5 py-0.5 text-[10px] font-medium text-accent hover:bg-accent/20"
+                      >
+                        <Video className="h-2.5 w-2.5" />
+                        Войти
+                      </button>
                     </div>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onJoinMeeting(ev.meeting)}
-                    className="absolute bottom-2 right-2.5 inline-flex items-center gap-1 rounded-md border border-accent/30 bg-accent-soft px-1.5 py-0.5 text-[10px] font-medium text-accent hover:bg-accent/20"
-                  >
-                    <Video className="h-2.5 w-2.5" />
-                    Войти
-                  </button>
+                  </div>
                 </div>
               );
             })

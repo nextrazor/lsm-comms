@@ -13,8 +13,11 @@ import {
   findQuickSearchContacts,
   formatQuickSearchContactSubtitle,
   isContactActivityFilter,
+  matchesContactTags,
   mergeContactTagLists,
   normalizeContactTag,
+  normalizeSelectedContactTags,
+  toggleContactTagSelection,
 } from "../src/contacts.js";
 
 const SAMPLE_CONTACTS: ContactFilterableUser[] = [
@@ -378,4 +381,69 @@ test("formatQuickSearchContactSubtitle falls back cleanly across contact fields"
     "#Frontend #Design",
   );
   assert.equal(formatQuickSearchContactSubtitle({ displayName: "Анна" }), "Контакт");
+});
+
+test("multi-tag contact filtering supports OR/AND modes, toggling, and scoped counts", () => {
+  assert.deepEqual(normalizeSelectedContactTags([" #Backend ", "backend", "DevOps"]), [
+    "Backend",
+    "DevOps",
+  ]);
+  assert.deepEqual(toggleContactTagSelection(["Backend"], "DevOps"), ["Backend", "DevOps"]);
+  assert.deepEqual(toggleContactTagSelection(["Backend", "DevOps"], "backend"), ["DevOps"]);
+
+  // OR mode: matches any selected tag
+  assert.deepEqual(
+    filterContacts(SAMPLE_CONTACTS, {
+      tags: ["DevOps", "QA"],
+      tagMode: "or",
+    }).map((u) => u.displayName),
+    ["Вера Универсальная", "Глеб Браузерный"],
+  );
+
+  // AND mode: matches only contacts having every selected tag
+  assert.deepEqual(
+    filterContacts(SAMPLE_CONTACTS, {
+      tags: ["Backend", "DevOps"],
+      tagMode: "and",
+    }).map((u) => u.displayName),
+    ["Вера Универсальная"],
+  );
+  assert.deepEqual(
+    filterContacts(SAMPLE_CONTACTS, {
+      tags: ["Backend", "QA"],
+      tagMode: "and",
+    }),
+    [],
+  );
+
+  // matchesContactTags directly handles case-insensitivity and empty selection
+  assert.equal(matchesContactTags(SAMPLE_CONTACTS[0]!, [], "and"), true);
+  assert.equal(matchesContactTags(SAMPLE_CONTACTS[0]!, ["backend", "архитектура"], "and"), true);
+  assert.equal(matchesContactTags(SAMPLE_CONTACTS[0]!, ["backend", "qa"], "and"), false);
+  assert.equal(matchesContactTags(SAMPLE_CONTACTS[0]!, ["backend", "qa"], "or"), true);
+
+  // Activity counts respect multi-tag OR vs AND
+  const orActivityCounts = countContactActivityFilters(SAMPLE_CONTACTS, {
+    tags: ["DevOps", "QA"],
+    tagMode: "or",
+  });
+  assert.equal(orActivityCounts.all, 2);
+  assert.equal(orActivityCounts.has_app, 1);
+
+  const andActivityCounts = countContactActivityFilters(SAMPLE_CONTACTS, {
+    tags: ["Backend", "DevOps"],
+    tagMode: "and",
+  });
+  assert.equal(andActivityCounts.all, 1);
+  assert.equal(andActivityCounts.desktop_app, 1);
+
+  // Tag counts in AND mode show intersection counts while retaining all available tags
+  const andTagCounts = countContactTags(SAMPLE_CONTACTS, ["Backend", "DevOps", "QA", "HR"], {
+    selectedTags: ["Backend"],
+    tagMode: "and",
+  });
+  assert.equal(andTagCounts.get("Backend"), 3);
+  assert.equal(andTagCounts.get("DevOps"), 1);
+  assert.equal(andTagCounts.get("HR"), 1);
+  assert.equal(andTagCounts.get("QA"), 0);
 });

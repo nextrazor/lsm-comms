@@ -4,6 +4,7 @@ import {
   type ChatFolderDTO,
   type ChatFolderIcon,
   type ContactActivityFilter,
+  type ContactTagMatchMode,
   type ConversationMemberDTO,
   type ConversationSummaryDTO,
   type MemberRole,
@@ -103,7 +104,8 @@ export function useMessengerDomain(opts: {
   const [availableTags, setAvailableTags] = useState<string[]>([]);
   const [quickTagPool, setQuickTagPool] = useState<string[]>([]);
   const [contactsSearch, setContactsSearch] = useState("");
-  const [contactsTagFilter, setContactsTagFilter] = useState<string | null>(null);
+  const [contactsSelectedTags, setContactsSelectedTags] = useState<string[]>([]);
+  const [contactsTagMode, setContactsTagMode] = useState<ContactTagMatchMode>("or");
   const [contactsActivityFilter, setContactsActivityFilter] =
     useState<ContactActivityFilter>("all");
   const [contactsLoading, setContactsLoading] = useState(false);
@@ -1132,7 +1134,8 @@ export function useMessengerDomain(opts: {
     setAvailableTags([]);
     setQuickTagPool([]);
     setContactsSearch("");
-    setContactsTagFilter(null);
+    setContactsSelectedTags([]);
+    setContactsTagMode("or");
     setContactsActivityFilter("all");
     setContactsLoading(false);
     setContactBusyUserId(null);
@@ -1189,8 +1192,10 @@ export function useMessengerDomain(opts: {
     quickTagPool,
     contactsSearch,
     setContactsSearch,
-    contactsTagFilter,
-    setContactsTagFilter,
+    contactsSelectedTags,
+    setContactsSelectedTags,
+    contactsTagMode,
+    setContactsTagMode,
     contactsActivityFilter,
     setContactsActivityFilter,
     contactsLoading,

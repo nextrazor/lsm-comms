@@ -1,5 +1,6 @@
 import {
   ACCESS_POLICY_LABELS_RU,
+  CALENDAR_WEEK_HOUR_HEIGHT,
   type CalendarAvailabilityResponseDTO,
   type CalendarEventDTO,
   type CancelMeetingOccurrenceInput,
@@ -8,6 +9,7 @@ import {
   type ExchangeNotifyMode,
   formatRecurrenceSummary,
   groupCalendarEventsByDay,
+  layoutWeekDayBlocks,
   type MeetingRecurrenceRule,
   type MeetingRsvpStatus,
   type MeetingSummary,
@@ -57,7 +59,6 @@ import {
   formatLocalEquivalentTimeRange,
   formatTimeHM,
   formatZonedDateStr,
-  formatZonedHM,
   formatZonedTimeStr,
   getBrowserTimezone,
   getDayWindowInTimezone,
@@ -68,19 +69,18 @@ import { useGuardedModal } from "../lib/modalDismiss";
 import { getAvatarGradient, getInitials } from "../lib/uiHelpers";
 import { resolveEndTimeChange } from "../lib/useDurationDraft";
 import { CalendarNewBadge } from "./calendar/CalendarNewBadge";
+import { CalendarWeekEventBlock } from "./calendar/CalendarWeekEventBlock";
 import {
   buildAgendaDayGroups,
   buildMonthGrid,
   buildWeekBlocksByDay,
   formatCalendarHeaderTitle,
-  formatWeekBlockTimeParts,
-  getCalendarEventBlockClass,
   getCalendarEventPillClass,
-  getCalendarOutlookBlockClass,
   getCalendarOutlookPillClass,
   isNewMeetingHighlighted,
   isRescheduleFormDirty,
   NEW_MEETING_HIGHLIGHT_RING,
+  NEW_MEETING_PILL_HIGHLIGHT_RING,
   RSVP_META,
   resolveCalendarEventTone,
   stepCalendarAnchorDate,
@@ -412,7 +412,7 @@ export function CalendarPanel({
         if (h < 8 || h >= 19) targetHour = Math.max(0, Math.min(h - 1, 18));
       }
     }
-    weekScrollRef.current.scrollTop = Math.max(0, targetHour * 56 - 16);
+    weekScrollRef.current.scrollTop = Math.max(0, targetHour * CALENDAR_WEEK_HOUR_HEIGHT - 16);
   }, [viewMode]);
   const agendaGroups = useMemo(() => buildAgendaDayGroups(entriesByDay), [entriesByDay]);
   const headerTitle = useMemo(
@@ -611,7 +611,7 @@ export function CalendarPanel({
                                     onSelectExternalEvent(ext);
                                   }}
                                   title={`Outlook: ${formatTimeHM(st)}–${formatTimeHM(new Date(ext.endAt))}${item.spanDayOffset > 0 ? ` (+${item.spanDayOffset} д.)` : ""} ${ext.subject}`}
-                                  className={`flex w-full items-center gap-1 rounded-md px-1.5 py-0.5 text-left text-[11px] transition truncate ${isHl ? "ring-1 ring-amber-400" : ""} ${getCalendarOutlookPillClass(selectedExternalEvent?.id === ext.id)}`}
+                                  className={`flex w-full items-center gap-1 rounded-md px-1.5 py-0.5 text-left text-[11px] transition truncate ${isHl ? NEW_MEETING_PILL_HIGHLIGHT_RING : ""} ${getCalendarOutlookPillClass(selectedExternalEvent?.id === ext.id)}`}
                                 >
                                   {isHl && (
                                     <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-400" />
@@ -656,7 +656,7 @@ export function CalendarPanel({
                                   onSelectEvent(ev);
                                 }}
                                 title={`${formatTimeHM(st)}–${formatTimeHM(new Date(ev.endAt))}${item.spanDayOffset > 0 ? ` (+${item.spanDayOffset} д.)` : ""} ${ev.effectiveTitle}${ev.isModifiedOccurrence ? " (перенесена)" : ""}`}
-                                className={`flex w-full items-center gap-1 rounded-md px-1.5 py-0.5 text-left text-[11px] transition truncate ${isHl ? "ring-1 ring-amber-400" : ""} ${getCalendarEventPillClass(resolveCalendarEventTone({ selected: sel, isModifiedOccurrence: ev.isModifiedOccurrence, isOrganizer: ev.meeting.isOrganizer, isParticipant: ev.meeting.isParticipant }))}`}
+                                className={`flex w-full items-center gap-1 rounded-md px-1.5 py-0.5 text-left text-[11px] transition truncate ${isHl ? NEW_MEETING_PILL_HIGHLIGHT_RING : ""} ${getCalendarEventPillClass(resolveCalendarEventTone({ selected: sel, isModifiedOccurrence: ev.isModifiedOccurrence, isOrganizer: ev.meeting.isOrganizer, isParticipant: ev.meeting.isParticipant }))}`}
                               >
                                 {isHl && (
                                   <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-400" />
@@ -740,12 +740,16 @@ export function CalendarPanel({
                     );
                   })}
                 </div>
-                <div className="relative grid grid-cols-[50px_repeat(7,minmax(0,1fr))] min-h-[1344px]">
+                <div
+                  className="relative grid grid-cols-[50px_repeat(7,minmax(0,1fr))]"
+                  style={{ minHeight: `${24 * CALENDAR_WEEK_HOUR_HEIGHT}px` }}
+                >
                   <div className="sticky left-0 z-20 border-r border-line bg-surface-subtle">
                     {HOURS_OF_DAY.map((h) => (
                       <div
                         key={`hour-label-${h}`}
-                        className="h-14 border-b border-line-subtle pr-1.5 pt-1 text-right font-mono text-[10px] text-fg-dim"
+                        style={{ height: `${CALENDAR_WEEK_HOUR_HEIGHT}px` }}
+                        className="border-b border-line-subtle pr-1.5 pt-1 text-right font-mono text-[10px] text-fg-dim"
                       >
                         {String(h).padStart(2, "0")}:00
                       </div>
@@ -754,7 +758,7 @@ export function CalendarPanel({
                   {weekDays.map((day) => {
                     const key = toDateKey(day);
                     const tod = key === todayKey;
-                    const blks = weekBlocksByDay.get(key) ?? [];
+                    const laidOut = layoutWeekDayBlocks(weekBlocksByDay.get(key) ?? []);
                     return (
                       <div
                         key={key}
@@ -770,151 +774,34 @@ export function CalendarPanel({
                                 new Date(day.getFullYear(), day.getMonth(), day.getDate(), h, 0, 0),
                               )
                             }
-                            className="block w-full h-14 border-b border-line-subtle hover:bg-accent-soft/50 cursor-pointer transition"
+                            style={{ height: `${CALENDAR_WEEK_HOUR_HEIGHT}px` }}
+                            className="block w-full border-b border-line-subtle hover:bg-accent-soft/50 cursor-pointer transition"
                           />
                         ))}
                         {tod && (
                           <div
-                            style={{ top: `${(nowMin / 60) * 56}px` }}
+                            style={{ top: `${(nowMin / 60) * CALENDAR_WEEK_HOUR_HEIGHT}px` }}
                             className="pointer-events-none absolute inset-x-0 z-[5] flex items-center"
                           >
                             <span className="-ml-1 h-2 w-2 rounded-full bg-rose-500" />
                             <div className="h-[1.5px] flex-1 bg-rose-500/80" />
                           </div>
                         )}
-                        {blks.map((blk) => {
-                          const ov = blks.filter(
-                            (o) =>
-                              o.startMin < blk.startMin + blk.dur &&
-                              o.startMin + o.dur > blk.startMin,
-                          );
-                          const w = 100 / Math.max(1, ov.length);
-                          const l =
-                            Math.max(
-                              0,
-                              ov.findIndex((o) => o.id === blk.id),
-                            ) * w;
-                          const maxH = Math.max(16, ((1440 - blk.startMin) / 60) * 56 - 2);
-                          const style = {
-                            top: `${(blk.startMin / 60) * 56}px`,
-                            height: `${Math.min(maxH, Math.max(26, (blk.dur / 60) * 56 - 2))}px`,
-                            left: `calc(${l}% + 2px)`,
-                            width: `calc(${w}% - 4px)`,
-                          };
-                          const edgeCls =
-                            blk.isContinuation && blk.continuesNextDay
-                              ? "rounded-none border-y-dashed"
-                              : blk.isContinuation
-                                ? "rounded-b-lg rounded-t-none border-t-dashed"
-                                : blk.continuesNextDay
-                                  ? "rounded-t-lg rounded-b-none border-b-dashed"
-                                  : "rounded-lg";
-                          if (blk.kind === "outlook") {
-                            const ext = blk.ext;
-                            const extTime = formatWeekBlockTimeParts(
-                              blk.isContinuation,
-                              blk.continuesNextDay,
-                              ext.startAt,
-                              ext.endAt,
-                            );
-                            const isHl = isNewMeetingHighlighted(
-                              "exchange",
-                              ext.ewsItemId,
-                              ext.isNew,
-                              highlightedNewKeys,
-                            );
-                            return (
-                              <button
-                                key={blk.id}
-                                type="button"
-                                title={`${ext.subject} · ${formatTimeHM(new Date(ext.startAt))}–${formatTimeHM(new Date(ext.endAt))}`}
-                                data-testid={
-                                  blk.isContinuation
-                                    ? `calendar-week-external-${ext.id}-cont-${key}`
-                                    : `calendar-week-external-${ext.id}`
-                                }
-                                data-new-meeting={isHl ? "true" : undefined}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  onSelectExternalEvent(ext);
-                                }}
-                                style={style}
-                                className={`absolute z-10 overflow-hidden border px-1 xl:px-1.5 py-1 text-left transition ${edgeCls} ${isHl ? NEW_MEETING_HIGHLIGHT_RING : ""} ${getCalendarOutlookBlockClass(selectedExternalEvent?.id === ext.id)}`}
-                              >
-                                <div
-                                  className={`flex items-center gap-x-0.5 text-[9.5px] font-medium tabular-nums leading-tight opacity-90 ${blk.dur >= 60 ? "flex-wrap" : "overflow-hidden"}`}
-                                >
-                                  <span className="whitespace-nowrap">{extTime.start}</span>
-                                  {extTime.end && (
-                                    <span className="whitespace-nowrap">{extTime.end}</span>
-                                  )}
-                                  {isHl && <CalendarNewBadge variant="xs" />}
-                                  <span
-                                    className={`rounded px-1 text-[8px] font-semibold ${selectedExternalEvent?.id === ext.id ? "bg-white/20 text-white" : "bg-cyan-700/15 text-cyan-900 dark:bg-black/25 dark:text-cyan-50"}`}
-                                  >
-                                    Outlook
-                                  </span>
-                                </div>
-                                <div
-                                  className={`text-[11px] font-semibold leading-tight ${blk.dur >= 60 ? "line-clamp-3 break-words" : "truncate"}`}
-                                >
-                                  {ext.subject}
-                                </div>
-                              </button>
-                            );
-                          }
-                          const ev = blk.ev;
-                          const evTime = formatWeekBlockTimeParts(
-                            blk.isContinuation,
-                            blk.continuesNextDay,
-                            ev.startAt,
-                            ev.endAt,
-                          );
-                          const sel = selectedEvent?.occurrenceId === ev.occurrenceId;
-                          const isHl = isNewMeetingHighlighted(
-                            "lsm",
-                            ev.meetingId,
-                            ev.meeting.isNew,
-                            highlightedNewKeys,
-                          );
-                          return (
-                            <button
-                              key={blk.id}
-                              type="button"
-                              title={`${ev.effectiveTitle} · ${formatZonedHM(ev.startAt, ev.meeting.timezone)}–${formatZonedHM(ev.endAt, ev.meeting.timezone)} (${ev.meeting.timezone})`}
-                              data-testid={
-                                blk.isContinuation
-                                  ? `calendar-week-event-${ev.meetingId}-cont-${key}`
-                                  : `calendar-week-event-${ev.meetingId}`
-                              }
-                              data-new-meeting={isHl ? "true" : undefined}
-                              data-occurrence-id={ev.occurrenceId}
-                              data-occurrence-index={ev.occurrenceIndex}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onSelectEvent(ev);
-                              }}
-                              style={style}
-                              className={`absolute z-10 overflow-hidden border px-1 xl:px-1.5 py-1 text-left transition ${edgeCls} ${isHl ? NEW_MEETING_HIGHLIGHT_RING : ""} ${getCalendarEventBlockClass(resolveCalendarEventTone({ selected: sel, isModifiedOccurrence: ev.isModifiedOccurrence, isOrganizer: ev.meeting.isOrganizer, isParticipant: ev.meeting.isParticipant }))}`}
-                            >
-                              <div
-                                className={`flex items-center gap-x-0.5 text-[9.5px] font-medium tabular-nums leading-tight opacity-90 ${blk.dur >= 60 ? "flex-wrap" : "overflow-hidden"}`}
-                              >
-                                <span className="whitespace-nowrap">{evTime.start}</span>
-                                {evTime.end && (
-                                  <span className="whitespace-nowrap">{evTime.end}</span>
-                                )}
-                                {isHl && <CalendarNewBadge variant="xs" />}
-                                {ev.isRecurring && <Repeat className="h-2.5 w-2.5 shrink-0" />}
-                              </div>
-                              <div
-                                className={`text-[11px] font-semibold leading-tight ${blk.dur >= 60 ? "line-clamp-3 break-words" : "truncate"}`}
-                              >
-                                {ev.effectiveTitle}
-                              </div>
-                            </button>
-                          );
-                        })}
+                        {laidOut.map(({ block, col, totalCols, colSpan }) => (
+                          <CalendarWeekEventBlock
+                            key={block.id}
+                            blk={block}
+                            dayKey={key}
+                            col={col}
+                            totalCols={totalCols}
+                            colSpan={colSpan}
+                            selectedOccurrenceId={selectedEvent?.occurrenceId ?? null}
+                            selectedExternalEventId={selectedExternalEvent?.id ?? null}
+                            highlightedNewKeys={highlightedNewKeys}
+                            onSelectEvent={onSelectEvent}
+                            onSelectExternalEvent={onSelectExternalEvent}
+                          />
+                        ))}
                       </div>
                     );
                   })}

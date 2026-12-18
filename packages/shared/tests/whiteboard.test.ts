@@ -14,8 +14,11 @@ import {
   shouldIncomingElementWin,
 } from "../src/whiteboard-reconcile.js";
 import {
+  createWhiteboardFolderSchema,
   createWhiteboardSchema,
+  moveWhiteboardToFolderSchema,
   shareWhiteboardToChatSchema,
+  updateWhiteboardFolderSchema,
   updateWhiteboardSchema,
   whiteboardDeltaPayloadSchema,
 } from "../src/whiteboard-schemas.js";
@@ -24,7 +27,15 @@ import {
   createWhiteboardTemplateElements,
   WHITEBOARD_TEMPLATES_META,
 } from "../src/whiteboard-templates.js";
-import { STICKY_NOTE_COLORS, type WhiteboardElementRecord } from "../src/whiteboard-types.js";
+import {
+  computeWhiteboardTrashRetention,
+  formatWhiteboardTrashCountdown,
+} from "../src/whiteboard-trash.js";
+import {
+  STICKY_NOTE_COLORS,
+  WHITEBOARD_TRASH_RETENTION_DAYS,
+  type WhiteboardElementRecord,
+} from "../src/whiteboard-types.js";
 
 function makeEl(
   overrides: Partial<WhiteboardElementRecord> & { id: string },
@@ -158,4 +169,67 @@ test("whiteboard/schemas & deep-links: validates payloads and parses /b/:slug + 
   ]);
   assert.deepEqual(sectionLink, { kind: "section", section: "whiteboards" });
   assert.equal(buildWebPathForAppLink(sectionLink!), "/?openSection=whiteboards");
+});
+
+test("whiteboard/trash & folders: validates folder schemas and 30-day trash countdown math", () => {
+  assert.equal(WHITEBOARD_TRASH_RETENTION_DAYS, 30);
+
+  const deletedAt = new Date("2026-12-01T12:00:00.000Z");
+  const rightNow = computeWhiteboardTrashRetention(deletedAt, new Date("2026-12-01T12:00:01.000Z"));
+  assert.equal(rightNow.isExpired, false);
+  assert.equal(rightNow.daysRemaining, 30);
+  assert.equal(rightNow.purgeAt, "2026-12-31T12:00:00.000Z");
+
+  const oneDayLeft = computeWhiteboardTrashRetention(
+    deletedAt,
+    new Date("2026-12-31T00:00:00.000Z"),
+  );
+  assert.equal(oneDayLeft.isExpired, false);
+  assert.equal(oneDayLeft.daysRemaining, 1);
+
+  const expiredExact = computeWhiteboardTrashRetention(
+    deletedAt,
+    new Date("2026-12-31T12:00:00.000Z"),
+  );
+  assert.equal(expiredExact.isExpired, true);
+  assert.equal(expiredExact.daysRemaining, 0);
+
+  const expiredLate = computeWhiteboardTrashRetention(
+    deletedAt,
+    new Date("2027-01-10T00:00:00.000Z"),
+  );
+  assert.equal(expiredLate.isExpired, true);
+  assert.equal(expiredLate.daysRemaining, 0);
+
+  assert.equal(formatWhiteboardTrashCountdown(0), "Удаление сегодня");
+  assert.equal(formatWhiteboardTrashCountdown(1), "Удаление через 1 день");
+  assert.equal(formatWhiteboardTrashCountdown(2), "Удаление через 2 дня");
+  assert.equal(formatWhiteboardTrashCountdown(4), "Удаление через 4 дня");
+  assert.equal(formatWhiteboardTrashCountdown(5), "Удаление через 5 дней");
+  assert.equal(formatWhiteboardTrashCountdown(11), "Удаление через 11 дней");
+  assert.equal(formatWhiteboardTrashCountdown(21), "Удаление через 21 день");
+  assert.equal(formatWhiteboardTrashCountdown(22), "Удаление через 22 дня");
+  assert.equal(formatWhiteboardTrashCountdown(30), "Удаление через 30 дней");
+
+  assert.equal(
+    createWhiteboardFolderSchema.safeParse({ name: "Проекты Q4", color: "emerald" }).success,
+    true,
+  );
+  assert.equal(createWhiteboardFolderSchema.safeParse({ name: "   " }).success, false);
+  assert.equal(
+    createWhiteboardFolderSchema.safeParse({ name: "Ок", color: "neon" }).success,
+    false,
+  );
+  assert.equal(
+    updateWhiteboardFolderSchema.safeParse({ name: "Архив", sortOrder: 3 }).success,
+    true,
+  );
+  assert.equal(
+    moveWhiteboardToFolderSchema.safeParse({
+      folderId: "11111111-1111-4111-8111-111111111111",
+    }).success,
+    true,
+  );
+  assert.equal(moveWhiteboardToFolderSchema.safeParse({ folderId: null }).success, true);
+  assert.equal(moveWhiteboardToFolderSchema.safeParse({ folderId: "bad-id" }).success, false);
 });

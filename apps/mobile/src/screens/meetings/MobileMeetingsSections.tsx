@@ -1,5 +1,10 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
-import type { MeetingSummary, OrganizedMeetingsList } from "@lsm/shared/client";
+import {
+  formatUpcomingMeetingsTitle,
+  type MeetingSummary,
+  type OrganizedMeetingsList,
+} from "@lsm/shared/client";
+import type { ReactNode } from "react";
 import { useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { RADII, useAppTheme } from "../../theme";
@@ -12,8 +17,10 @@ import {
   MobileUpcomingMeetingRow,
 } from "./MobileMeetingListItems";
 
-const INITIAL_UPCOMING_LIMIT = 4;
+const INITIAL_UPCOMING_LIMIT = 10;
 const INITIAL_PAST_LIMIT = 10;
+
+type CollapsibleSectionKey = "upcoming" | "recurring" | "past";
 
 interface MobileMeetingsSectionsProps {
   organized: OrganizedMeetingsList;
@@ -22,8 +29,12 @@ interface MobileMeetingsSectionsProps {
   nowMs: number;
   timezone: string;
   isAdmin: boolean;
+  upcomingOpen: boolean;
+  onToggleUpcoming: () => void;
   recurringOpen: boolean;
   onToggleRecurring: () => void;
+  pastOpen: boolean;
+  onTogglePast: () => void;
   showAllUpcoming: boolean;
   onToggleShowAllUpcoming: () => void;
   showAllPast: boolean;
@@ -34,6 +45,57 @@ interface MobileMeetingsSectionsProps {
   onOpenEdit: (meeting: MeetingSummary) => void;
 }
 
+function MobileCollapsibleSection({
+  title,
+  iconName,
+  iconColor,
+  count,
+  hasNewDot = false,
+  open,
+  onToggle,
+  children,
+}: {
+  title: string;
+  iconName: keyof typeof Ionicons.glyphMap;
+  iconColor: string;
+  count: number;
+  hasNewDot?: boolean;
+  open: boolean;
+  onToggle: () => void;
+  children: ReactNode;
+}) {
+  const { colors } = useAppTheme();
+  const s = useStyles();
+  return (
+    <View style={s.collapsibleBox}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        hitSlop={6}
+        onPress={onToggle}
+        style={s.collapsibleHeader}
+      >
+        <View style={s.collapsibleHeaderLeft}>
+          <Ionicons name={iconName} size={15} color={iconColor} />
+          <Text style={s.collapsibleTitle} numberOfLines={1}>
+            {title.toUpperCase()}
+          </Text>
+        </View>
+        <View style={s.secHeaderLeft}>
+          {hasNewDot && !open ? <View style={s.newInviteDot} /> : null}
+          <Text style={s.secCount}>{count}</Text>
+          <Ionicons
+            name={open ? "chevron-down" : "chevron-forward"}
+            size={16}
+            color={colors.textMuted}
+          />
+        </View>
+      </Pressable>
+      {open ? <View style={s.collapsibleBody}>{children}</View> : null}
+    </View>
+  );
+}
+
 export function MobileMeetingsSections({
   organized,
   normSearch,
@@ -41,8 +103,12 @@ export function MobileMeetingsSections({
   nowMs,
   timezone,
   isAdmin,
+  upcomingOpen,
+  onToggleUpcoming,
   recurringOpen,
   onToggleRecurring,
+  pastOpen,
+  onTogglePast,
   showAllUpcoming,
   onToggleShowAllUpcoming,
   showAllPast,
@@ -54,9 +120,9 @@ export function MobileMeetingsSections({
 }: MobileMeetingsSectionsProps) {
   const { colors } = useAppTheme();
   const s = useStyles();
-  const [searchToggleOverride, setSearchToggleOverride] = useState<{
+  const [searchToggleOverrides, setSearchToggleOverrides] = useState<{
     query: string;
-    open: boolean;
+    overrides: Partial<Record<CollapsibleSectionKey, boolean>>;
   } | null>(null);
 
   const mainListIds = useMemo(
@@ -71,19 +137,57 @@ export function MobileMeetingsSections({
   const hasUniqueRecurringSearchMatch =
     Boolean(normSearch) && organized.recurringPool.some((e) => !mainListIds.has(e.meeting.id));
 
+  const activeSearchOverrides =
+    normSearch && searchToggleOverrides?.query === normSearch
+      ? searchToggleOverrides.overrides
+      : undefined;
+
+  const effectiveUpcomingOpen = normSearch
+    ? (activeSearchOverrides?.upcoming ?? organized.upcoming.length > 0)
+    : upcomingOpen;
   const effectiveRecurringOpen = normSearch
-    ? searchToggleOverride?.query === normSearch
-      ? searchToggleOverride.open
-      : hasUniqueRecurringSearchMatch
+    ? (activeSearchOverrides?.recurring ?? hasUniqueRecurringSearchMatch)
     : recurringOpen;
+  const effectivePastOpen = normSearch
+    ? (activeSearchOverrides?.past ?? organized.recentPast.length > 0)
+    : pastOpen;
+
+  const setSearchOverride = (key: CollapsibleSectionKey, open: boolean) => {
+    setSearchToggleOverrides((prev) => ({
+      query: normSearch,
+      overrides: { ...(prev?.query === normSearch ? prev.overrides : {}), [key]: open },
+    }));
+  };
+
+  const handleToggleUpcoming = () => {
+    if (normSearch) {
+      setSearchOverride("upcoming", !effectiveUpcomingOpen);
+      return;
+    }
+    onToggleUpcoming();
+  };
 
   const handleToggleRecurring = () => {
     if (normSearch) {
-      setSearchToggleOverride({ query: normSearch, open: !effectiveRecurringOpen });
+      setSearchOverride("recurring", !effectiveRecurringOpen);
       return;
     }
     onToggleRecurring();
   };
+
+  const handleTogglePast = () => {
+    if (normSearch) {
+      setSearchOverride("past", !effectivePastOpen);
+      return;
+    }
+    onTogglePast();
+  };
+
+  const upcomingTitle = useMemo(
+    () => formatUpcomingMeetingsTitle(organized.upcomingDayIso, nowMs, timezone),
+    [organized.upcomingDayIso, nowMs, timezone],
+  );
+  const hasNewUpcoming = organized.upcoming.some((e) => isNewHighlighted(e.meeting));
   const visibleUpcoming = showAllUpcoming
     ? organized.upcoming
     : organized.upcoming.slice(0, INITIAL_UPCOMING_LIMIT);
@@ -144,11 +248,15 @@ export function MobileMeetingsSections({
       ) : null}
 
       {organized.upcoming.length > 0 ? (
-        <View style={s.section}>
-          <View style={s.secHeader}>
-            <Text style={s.secTitle}>ПРЕДСТОЯЩИЕ</Text>
-            <Text style={s.secCount}>{organized.upcoming.length}</Text>
-          </View>
+        <MobileCollapsibleSection
+          title={upcomingTitle}
+          iconName="calendar-outline"
+          iconColor={colors.accent}
+          count={organized.upcoming.length}
+          hasNewDot={hasNewUpcoming}
+          open={effectiveUpcomingOpen}
+          onToggle={handleToggleUpcoming}
+        >
           {visibleUpcoming.map((entry) => (
             <MobileUpcomingMeetingRow
               key={entry.meeting.id}
@@ -163,60 +271,46 @@ export function MobileMeetingsSections({
             <Pressable hitSlop={6} onPress={onToggleShowAllUpcoming} style={s.showMoreBtn}>
               <Text style={s.showMoreTxt}>
                 {showAllUpcoming
-                  ? "Свернуть предстоящие"
+                  ? "Свернуть список"
                   : `Показать ещё (${organized.upcoming.length - INITIAL_UPCOMING_LIMIT})`}
               </Text>
             </Pressable>
           ) : null}
-        </View>
+        </MobileCollapsibleSection>
       ) : null}
 
       {organized.recurringPool.length > 0 ? (
-        <View style={s.recurringPoolBox}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityState={{ expanded: effectiveRecurringOpen }}
-            hitSlop={6}
-            onPress={handleToggleRecurring}
-            style={s.recurringPoolHeader}
-          >
-            <View style={s.secHeaderLeft}>
-              <Ionicons name="repeat" size={15} color={colors.accent} />
-              <Text style={s.secTitle}>ПОВТОРЯЮЩИЕСЯ</Text>
-            </View>
-            <View style={s.secHeaderLeft}>
-              <Text style={s.secCount}>{organized.recurringPool.length}</Text>
-              <Ionicons
-                name={effectiveRecurringOpen ? "chevron-down" : "chevron-forward"}
-                size={16}
-                color={colors.textMuted}
-              />
-            </View>
-          </Pressable>
-          {effectiveRecurringOpen ? (
-            <View style={s.recurringPoolBody}>
-              {organized.recurringPool.map((entry) => (
-                <MobileRecurringPoolRow
-                  key={entry.meeting.id}
-                  entry={entry}
-                  canEdit={Boolean(entry.meeting.isOrganizer || isAdmin)}
-                  nowMs={nowMs}
-                  timezone={timezone}
-                  onPress={() => onOpenDetails(entry.meeting)}
-                  onEdit={() => onOpenEdit(entry.meeting)}
-                />
-              ))}
-            </View>
-          ) : null}
-        </View>
+        <MobileCollapsibleSection
+          title="Повторяющиеся"
+          iconName="repeat"
+          iconColor={colors.accent}
+          count={organized.recurringPool.length}
+          open={effectiveRecurringOpen}
+          onToggle={handleToggleRecurring}
+        >
+          {organized.recurringPool.map((entry) => (
+            <MobileRecurringPoolRow
+              key={entry.meeting.id}
+              entry={entry}
+              canEdit={Boolean(entry.meeting.isOrganizer || isAdmin)}
+              nowMs={nowMs}
+              timezone={timezone}
+              onPress={() => onOpenDetails(entry.meeting)}
+              onEdit={() => onOpenEdit(entry.meeting)}
+            />
+          ))}
+        </MobileCollapsibleSection>
       ) : null}
 
       {organized.recentPast.length > 0 ? (
-        <View style={s.section}>
-          <View style={s.secHeader}>
-            <Text style={s.secTitle}>ПОСЛЕДНИЕ ПРОШЕДШИЕ</Text>
-            <Text style={s.secCount}>{organized.recentPast.length}</Text>
-          </View>
+        <MobileCollapsibleSection
+          title="Последние прошедшие"
+          iconName="time-outline"
+          iconColor={colors.textMuted}
+          count={organized.recentPast.length}
+          open={effectivePastOpen}
+          onToggle={handleTogglePast}
+        >
           {visiblePast.map((entry) => (
             <MobilePastMeetingRow
               key={entry.meeting.id}
@@ -230,19 +324,19 @@ export function MobileMeetingsSections({
             <Pressable hitSlop={6} onPress={onToggleShowAllPast} style={s.showMoreBtn}>
               <Text style={s.showMoreTxt}>
                 {showAllPast
-                  ? "Свернуть прошедшие"
+                  ? "Свернуть список"
                   : `Показать ещё (${organized.recentPast.length - INITIAL_PAST_LIMIT})`}
               </Text>
             </Pressable>
           ) : null}
-        </View>
+        </MobileCollapsibleSection>
       ) : null}
     </View>
   );
 }
 
 const useStyles = createThemedStyles((colors) => ({
-  sectionsStack: { gap: 18, marginTop: 4 },
+  sectionsStack: { gap: 12, marginTop: 4 },
   section: { gap: 8 },
   secHeader: {
     flexDirection: "row",
@@ -260,6 +354,12 @@ const useStyles = createThemedStyles((colors) => ({
     height: 7,
     borderRadius: 4,
     backgroundColor: colors.success,
+  },
+  newInviteDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+    backgroundColor: colors.warning,
   },
   secTitle: {
     color: colors.textMuted,
@@ -285,22 +385,37 @@ const useStyles = createThemedStyles((colors) => ({
     color: colors.textMuted,
     fontSize: 12.5,
   },
-  recurringPoolBox: {
+  collapsibleBox: {
     borderRadius: RADII.lg,
     backgroundColor: colors.surfaceSubtle,
     borderWidth: 1,
     borderColor: colors.border,
     padding: 6,
   },
-  recurringPoolHeader: {
+  collapsibleHeader: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
+    gap: 8,
     paddingHorizontal: 6,
     paddingVertical: 8,
     minHeight: 40,
   },
-  recurringPoolBody: {
+  collapsibleHeaderLeft: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  collapsibleTitle: {
+    flexShrink: 1,
+    color: colors.textMuted,
+    fontSize: 11,
+    fontWeight: "700",
+    letterSpacing: 0.6,
+  },
+  collapsibleBody: {
     gap: 6,
     marginTop: 6,
   },

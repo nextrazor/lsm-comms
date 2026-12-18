@@ -247,3 +247,120 @@ export function groupCalendarEventsByDay(
   }
   return byDay;
 }
+
+export const CALENDAR_WEEK_HOUR_HEIGHT = 72;
+export const CALENDAR_WEEK_MIN_BLOCK_HEIGHT = 22;
+
+export type WeekBlockDensity = "inline" | "compact" | "standard";
+
+export interface WeekBlockGeometry {
+  top: number;
+  height: number;
+  density: WeekBlockDensity;
+  titleMaxLines: number;
+}
+
+/** Computes week-grid pixel geometry and adaptive text layout so short blocks never clip text mid-line. */
+export function computeWeekBlockGeometry(
+  startMin: number,
+  dur: number,
+  hourHeight = CALENDAR_WEEK_HOUR_HEIGHT,
+): WeekBlockGeometry {
+  const safeStart = Math.max(0, Math.min(1439, startMin));
+  const safeDur = Math.max(1, dur);
+  const top = (safeStart / 60) * hourHeight;
+  const maxH = Math.max(16, ((1440 - safeStart) / 60) * hourHeight - 2);
+  const height = Math.min(
+    maxH,
+    Math.max(CALENDAR_WEEK_MIN_BLOCK_HEIGHT, (safeDur / 60) * hourHeight - 2),
+  );
+
+  if (height < 32) {
+    return { top, height, density: "inline", titleMaxLines: 1 };
+  }
+  if (height < 48) {
+    return { top, height, density: "compact", titleMaxLines: 1 };
+  }
+  const chromePx = height < 64 ? 22 : 24;
+  const titleMaxLines = Math.max(1, Math.min(6, Math.floor((height - chromePx) / 14)));
+  return { top, height, density: "standard", titleMaxLines };
+}
+
+export interface WeekBlockInterval {
+  id: string;
+  startMin: number;
+  dur: number;
+}
+
+export interface LaidOutWeekBlock<T extends WeekBlockInterval> {
+  block: T;
+  col: number;
+  totalCols: number;
+  colSpan: number;
+}
+
+/** Places overlapping week-day events into non-overlapping columns per connected overlap cluster. */
+export function layoutWeekDayBlocks<T extends WeekBlockInterval>(
+  blocks: readonly T[],
+): LaidOutWeekBlock<T>[] {
+  if (blocks.length === 0) return [];
+  const sorted = [...blocks].sort(
+    (a, b) => a.startMin - b.startMin || b.dur - a.dur || a.id.localeCompare(b.id),
+  );
+
+  const clusters: T[][] = [];
+  let current: T[] = [sorted[0]!];
+  let clusterEnd = sorted[0]!.startMin + sorted[0]!.dur;
+  for (let i = 1; i < sorted.length; i++) {
+    const blk = sorted[i]!;
+    if (blk.startMin < clusterEnd) {
+      current.push(blk);
+      clusterEnd = Math.max(clusterEnd, blk.startMin + blk.dur);
+    } else {
+      clusters.push(current);
+      current = [blk];
+      clusterEnd = blk.startMin + blk.dur;
+    }
+  }
+  clusters.push(current);
+
+  const out: LaidOutWeekBlock<T>[] = [];
+  for (const cluster of clusters) {
+    const colEnds: number[] = [];
+    const placed: Array<{ block: T; col: number }> = [];
+    for (const blk of cluster) {
+      let assigned = -1;
+      for (let c = 0; c < colEnds.length; c++) {
+        if (colEnds[c]! <= blk.startMin) {
+          assigned = c;
+          break;
+        }
+      }
+      if (assigned === -1) {
+        assigned = colEnds.length;
+        colEnds.push(blk.startMin + blk.dur);
+      } else {
+        colEnds[assigned] = blk.startMin + blk.dur;
+      }
+      placed.push({ block: blk, col: assigned });
+    }
+    const totalCols = Math.max(1, colEnds.length);
+    for (const item of placed) {
+      const start = item.block.startMin;
+      const end = start + item.block.dur;
+      let colSpan = 1;
+      for (let nextCol = item.col + 1; nextCol < totalCols; nextCol++) {
+        const occupied = placed.some(
+          (other) =>
+            other.col === nextCol &&
+            other.block.startMin < end &&
+            other.block.startMin + other.block.dur > start,
+        );
+        if (occupied) break;
+        colSpan += 1;
+      }
+      out.push({ block: item.block, col: item.col, totalCols, colSpan });
+    }
+  }
+  return out;
+}

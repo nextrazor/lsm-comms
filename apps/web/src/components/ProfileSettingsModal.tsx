@@ -12,26 +12,27 @@ import {
   FileText,
   IdCard,
   MapPin,
+  Moon,
   Phone,
   Shield,
   Smile,
+  Sun,
   Trash2,
   User as UserIcon,
 } from "lucide-react";
 import { type ChangeEvent, type FormEvent, useEffect, useRef, useState } from "react";
 import { api } from "../api";
+import { useTheme } from "../lib/theme";
 import { UserAvatar } from "./UserAvatar";
-import { Button, Field, Input, Modal, SectionCard, Textarea } from "./ui/Primitives";
-import { type SettingsHubSection, SettingsTabBar } from "./ui/SettingsTabBar";
+import { Button, Field, Input, SectionCard, Textarea } from "./ui/Primitives";
 
 export interface ProfileSettingsModalProps {
-  open: boolean;
   token: string;
   user: PublicUser;
   onClose: () => void;
   onUpdated: (user: PublicUser) => void;
-  onSwitchSettingsTab?: (tab: SettingsHubSection) => void;
-  showExchangeTab?: boolean;
+  onGuardStateChange?: (guard: { dirty: boolean; disabled: boolean }) => void;
+  panelAnimClass?: string;
 }
 const ROLE_LABELS: Record<PublicUser["role"], string> = {
   admin: "Администратор",
@@ -41,16 +42,15 @@ const ROLE_LABELS: Record<PublicUser["role"], string> = {
 };
 
 export function ProfileSettingsModal({
-  open,
   token,
   user,
   onClose,
   onUpdated,
-  onSwitchSettingsTab,
-  showExchangeTab = true,
+  onGuardStateChange,
+  panelAnimClass = "",
 }: ProfileSettingsModalProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const prevOpenRef = useRef(false);
+  const { theme, setTheme } = useTheme();
   const [displayName, setDisplayName] = useState(user.displayName);
   const [fullName, setFullName] = useState(user.fullName ?? "");
   const [jobTitle, setJobTitle] = useState(user.jobTitle ?? "");
@@ -65,24 +65,6 @@ export function ProfileSettingsModal({
   const [deletingAvatar, setDeletingAvatar] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
-
-  useEffect(() => {
-    const justOpened = open && !prevOpenRef.current;
-    prevOpenRef.current = open;
-    if (!justOpened) return;
-    setDisplayName(user.displayName);
-    setFullName(user.fullName ?? "");
-    setJobTitle(user.jobTitle ?? "");
-    setPhone(user.phone ?? "");
-    setAddress(user.address ?? "");
-    setBio(user.bio ?? "");
-    setStatusText(user.statusText ?? "");
-    setStatusEmoji(user.statusEmoji ?? "");
-    setEmojiPickerOpen(false);
-    setError(null);
-    setSavedNotice(null);
-  }, [open, user]);
-  if (!open) return null;
 
   async function runAvatarAction(
     setBusy: (b: boolean) => void,
@@ -221,56 +203,22 @@ export function ProfileSettingsModal({
     bio !== (user.bio ?? "") ||
     statusText !== (user.statusText ?? "") ||
     statusEmoji !== (user.statusEmoji ?? "");
+  const isBusy = saving || uploadingAvatar || deletingAvatar;
+
+  useEffect(() => {
+    onGuardStateChange?.({ dirty: isDirty, disabled: isBusy });
+  }, [isDirty, isBusy, onGuardStateChange]);
+
+  useEffect(() => {
+    return () => onGuardStateChange?.({ dirty: false, disabled: false });
+  }, [onGuardStateChange]);
 
   return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      dirty={isDirty}
-      disabled={saving || uploadingAvatar || deletingAvatar}
-      size="xl"
-      className="sm:max-h-[min(calc(var(--lsm-vh,100dvh)-2rem),840px)]"
-      testId="profile-settings-modal"
-      ariaLabel="Настройки профиля"
-      title="Настройки"
-      subtitle="Профиль, аватар и статус в корпоративном мессенджере"
-      icon={<UserIcon className="h-4 w-4" />}
-      bodyClassName="!p-0 flex flex-1 min-h-0 flex-col overflow-hidden"
-      footer={({ requestClose }) => (
-        <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3">
-          <span className="text-[11px] text-fg-muted">
-            {isDirty ? "Есть несохранённые изменения" : "Все изменения сохранены"}
-          </span>
-          <div className="flex items-center gap-2 ml-auto">
-            <Button variant="secondary" size="md" onClick={requestClose}>
-              Закрыть
-            </Button>
-            <Button
-              type="submit"
-              form="profile-settings-form"
-              variant="primary"
-              size="md"
-              data-testid="profile-save-btn"
-              title={!isDirty ? "Внесите изменения в профиль, чтобы сохранить" : undefined}
-              disabled={!isDirty || saving}
-              loading={saving}
-              className={!isDirty ? "lsm-btn-primary-disabled" : undefined}
-            >
-              Сохранить изменения
-            </Button>
-          </div>
-        </div>
-      )}
-    >
-      <SettingsTabBar
-        active="profile"
-        onSelect={onSwitchSettingsTab}
-        showExchange={showExchangeTab}
-      />
+    <div className="flex flex-1 min-h-0 flex-col overflow-hidden">
       <form
         id="profile-settings-form"
         onSubmit={handleSubmit}
-        className="lsm-scroll flex-1 min-h-0 overflow-y-auto px-3.5 sm:px-5 pt-2.5 pb-3 space-y-2"
+        className={`lsm-scroll flex-1 min-h-0 overflow-y-auto px-3.5 sm:px-5 pt-2.5 pb-3 space-y-2 ${panelAnimClass}`}
       >
         <SectionCard className="flex flex-col sm:flex-row items-center gap-3 p-2.5">
           <button
@@ -356,6 +304,40 @@ export function ProfileSettingsModal({
                 Удалить
               </Button>
             )}
+          </div>
+        </SectionCard>
+
+        <SectionCard className="flex flex-wrap items-center justify-between gap-3 p-2.5 sm:px-3.5">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-tint text-accent">
+              {theme === "dark" ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4" />}
+            </div>
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-fg">Тема оформления</div>
+              <div className="text-[11px] text-fg-muted">Светлая или тёмная тема интерфейса</div>
+            </div>
+          </div>
+          <div className="lsm-segment-track inline-flex shrink-0 items-center gap-1 rounded-xl p-1">
+            <button
+              type="button"
+              aria-pressed={theme === "dark"}
+              data-testid="settings-theme-dark"
+              onClick={() => setTheme("dark")}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition cursor-pointer ${theme === "dark" ? "lsm-segment-active" : "text-fg-muted hover:text-fg"}`}
+            >
+              <Moon className="h-3.5 w-3.5" />
+              <span>Тёмная</span>
+            </button>
+            <button
+              type="button"
+              aria-pressed={theme === "light"}
+              data-testid="settings-theme-light"
+              onClick={() => setTheme("light")}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition cursor-pointer ${theme === "light" ? "lsm-segment-active" : "text-fg-muted hover:text-fg"}`}
+            >
+              <Sun className="h-3.5 w-3.5" />
+              <span>Светлая</span>
+            </button>
           </div>
         </SectionCard>
 
@@ -509,6 +491,31 @@ export function ProfileSettingsModal({
           </div>
         )}
       </form>
-    </Modal>
+      <div className="border-t border-line bg-surface-subtle/60 px-3.5 sm:px-5 py-3 sm:py-3.5 shrink-0">
+        <div className="animate-lsm-settings-footer flex flex-wrap items-center justify-between gap-2 sm:gap-3">
+          <span className="text-[11px] text-fg-muted">
+            {isDirty ? "Есть несохранённые изменения" : "Все изменения сохранены"}
+          </span>
+          <div className="flex items-center gap-2 ml-auto">
+            <Button variant="secondary" size="md" onClick={onClose}>
+              Закрыть
+            </Button>
+            <Button
+              type="submit"
+              form="profile-settings-form"
+              variant="primary"
+              size="md"
+              data-testid="profile-save-btn"
+              title={!isDirty ? "Внесите изменения в профиль, чтобы сохранить" : undefined}
+              disabled={!isDirty || saving}
+              loading={saving}
+              className={!isDirty ? "lsm-btn-primary-disabled" : undefined}
+            >
+              Сохранить изменения
+            </Button>
+          </div>
+        </div>
+      </div>
+    </div>
   );
 }

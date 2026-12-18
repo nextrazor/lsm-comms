@@ -65,7 +65,7 @@ export async function registerWhiteboardFileRoutes(app: FastifyInstance): Promis
     if (auth.kind === "connector") throw new HttpError(403, "Forbidden");
     const boardId = assertUuid(request.params.id, 404, "Доска не найдена");
     const [board] = await db.select().from(whiteboards).where(eq(whiteboards.id, boardId)).limit(1);
-    if (!board) throw new HttpError(404, "Доска не найдена");
+    if (!board || board.deletedAt) throw new HttpError(404, "Доска не найдена");
     const { permissions } = await resolveWhiteboardAccess(auth, board);
     if (!permissions.canEdit) {
       throw new HttpError(403, "Нет прав на загрузку изображений на эту доску");
@@ -158,7 +158,7 @@ export async function registerWhiteboardFileRoutes(app: FastifyInstance): Promis
     if (!fileId) throw new HttpError(404, "Файл не найден");
 
     const [board] = await db.select().from(whiteboards).where(eq(whiteboards.id, boardId)).limit(1);
-    if (!board) throw new HttpError(404, "Доска не найдена");
+    if (!board || board.deletedAt) throw new HttpError(404, "Доска не найдена");
     const { permissions } = await resolveWhiteboardAccess(auth, board);
     if (!permissions.canView) throw new HttpError(403, "Нет доступа к файлу доски");
 
@@ -193,7 +193,7 @@ export async function registerWhiteboardFileRoutes(app: FastifyInstance): Promis
         .from(whiteboards)
         .where(eq(whiteboards.id, boardId))
         .limit(1);
-      if (!board) throw new HttpError(404, "Доска не найдена");
+      if (!board || board.deletedAt) throw new HttpError(404, "Доска не найдена");
       const { permissions } = await resolveWhiteboardAccess(auth, board);
       if (!permissions.canView) throw new HttpError(403, "Нет доступа к доске");
 

@@ -3,6 +3,23 @@ import type { MeetingSummary } from "./types.js";
 export const WHITEBOARD_SCOPES = ["standalone", "meeting", "breakout"] as const;
 export type WhiteboardScope = (typeof WHITEBOARD_SCOPES)[number];
 
+export const WHITEBOARD_LIST_SCOPES = ["all", "standalone", "meeting", "trash"] as const;
+export type WhiteboardListScope = (typeof WHITEBOARD_LIST_SCOPES)[number];
+
+export const WHITEBOARD_FOLDER_COLORS = [
+  "sky",
+  "emerald",
+  "amber",
+  "violet",
+  "rose",
+  "slate",
+] as const;
+export type WhiteboardFolderColor = (typeof WHITEBOARD_FOLDER_COLORS)[number];
+
+export const WHITEBOARD_TRASH_RETENTION_DAYS = 30;
+export const WHITEBOARD_TRASH_RETENTION_MS = WHITEBOARD_TRASH_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+export const WHITEBOARD_MAX_FOLDERS_PER_USER = 50;
+
 export const WHITEBOARD_EDIT_POLICIES = ["all_participants", "moderators_only"] as const;
 export type WhiteboardEditPolicy = (typeof WHITEBOARD_EDIT_POLICIES)[number];
 
@@ -127,6 +144,16 @@ export interface WhiteboardPermissionsDTO {
   canDelete: boolean;
 }
 
+export interface WhiteboardFolderDTO {
+  id: string;
+  name: string;
+  color: WhiteboardFolderColor;
+  sortOrder: number;
+  boardCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface WhiteboardSummaryDTO {
   id: string;
   slug: string;
@@ -143,6 +170,13 @@ export interface WhiteboardSummaryDTO {
   lastEditedAt: string | null;
   createdAt: string;
   updatedAt: string;
+  folderId?: string | null;
+  folderName?: string | null;
+  folderColor?: WhiteboardFolderColor | null;
+  deletedAt?: string | null;
+  deletedById?: string | null;
+  purgeAt?: string | null;
+  daysUntilPurge?: number | null;
   meetingId?: string | null;
   meetingTitle?: string | null;
   breakoutRoomId?: string | null;

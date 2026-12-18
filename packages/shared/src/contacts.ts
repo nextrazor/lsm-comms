@@ -23,6 +23,7 @@ export const CONTACT_ACTIVITY_FILTERS = [
 ] as const;
 
 export type ContactActivityFilter = (typeof CONTACT_ACTIVITY_FILTERS)[number];
+export type ContactTagMatchMode = "or" | "and";
 
 export interface UserContactActivityFlags {
   /** Whether the user has entered Comms at least once (activated their account). */
@@ -139,6 +140,53 @@ export function matchesContactTag(
   return (user.tags ?? []).some((t) => t.trim().toLowerCase() === target);
 }
 
+export function normalizeSelectedContactTags(
+  tags?: readonly string[] | null,
+  singleTag?: string | null,
+): string[] {
+  const rawList: string[] = [];
+  if (tags) rawList.push(...tags);
+  if (singleTag) rawList.push(singleTag);
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const raw of rawList) {
+    const cleaned = normalizeContactTag(raw);
+    if (!cleaned) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(cleaned);
+  }
+  return result;
+}
+
+export function toggleContactTagSelection(selected: readonly string[], tag: string): string[] {
+  const cleaned = normalizeContactTag(tag);
+  if (!cleaned) return [...selected];
+  const lower = cleaned.toLowerCase();
+  const exists = selected.some((t) => normalizeContactTag(t).toLowerCase() === lower);
+  if (exists) {
+    return selected.filter((t) => normalizeContactTag(t).toLowerCase() !== lower);
+  }
+  return [...selected, cleaned];
+}
+
+export function matchesContactTags(
+  user: Pick<ContactFilterableUser, "tags">,
+  tags?: readonly string[] | null,
+  mode: ContactTagMatchMode = "or",
+): boolean {
+  const targets = normalizeSelectedContactTags(tags).map((t) => t.toLowerCase());
+  if (targets.length === 0) return true;
+  const userTags = new Set(
+    (user.tags ?? []).map((t) => normalizeContactTag(t).toLowerCase()).filter(Boolean),
+  );
+  if (mode === "and") {
+    return targets.every((t) => userTags.has(t));
+  }
+  return targets.some((t) => userTags.has(t));
+}
+
 export function matchesContactSearch(
   user: ContactFilterableUser,
   query: string | null | undefined,
@@ -244,15 +292,19 @@ export function filterContacts<T extends ContactFilterableUser>(
   opts: {
     query?: string | null;
     tag?: string | null;
+    tags?: readonly string[] | null;
+    tagMode?: ContactTagMatchMode;
     activity?: ContactActivityFilter;
   },
 ): T[] {
   const activity = opts.activity ?? "all";
+  const selectedTags = normalizeSelectedContactTags(opts.tags, opts.tag);
+  const tagMode = opts.tagMode ?? "or";
   return users.filter(
     (u) =>
       u.role !== "ai_agent" &&
       matchesContactActivityFilter(u, activity) &&
-      matchesContactTag(u, opts.tag) &&
+      matchesContactTags(u, selectedTags, tagMode) &&
       matchesContactSearch(u, opts.query),
   );
 }
@@ -262,6 +314,8 @@ export function countContactActivityFilters(
   opts?: {
     query?: string | null;
     tag?: string | null;
+    tags?: readonly string[] | null;
+    tagMode?: ContactTagMatchMode;
   },
 ): Record<ContactActivityFilter, number> {
   const counts: Record<ContactActivityFilter, number> = {
@@ -272,9 +326,12 @@ export function countContactActivityFilters(
     desktop_app: 0,
     mobile_app: 0,
   };
+  const selectedTags = normalizeSelectedContactTags(opts?.tags, opts?.tag);
+  const tagMode = opts?.tagMode ?? "or";
   for (const u of users) {
     if (u.role === "ai_agent") continue;
-    if (!matchesContactTag(u, opts?.tag) || !matchesContactSearch(u, opts?.query)) continue;
+    if (!matchesContactTags(u, selectedTags, tagMode) || !matchesContactSearch(u, opts?.query))
+      continue;
     counts.all += 1;
     if (isContactActivated(u)) counts.activated += 1;
     else counts.not_activated += 1;
@@ -291,9 +348,13 @@ export function countContactTags(
   opts?: {
     query?: string | null;
     activity?: ContactActivityFilter;
+    selectedTags?: readonly string[] | null;
+    tagMode?: ContactTagMatchMode;
   },
 ): Map<string, number> {
   const activity = opts?.activity ?? "all";
+  const selectedTags = normalizeSelectedContactTags(opts?.selectedTags);
+  const intersectSelected = opts?.tagMode === "and" && selectedTags.length > 0;
   const canonicalByKey = new Map<string, string>();
   const counts = new Map<string, number>();
   const ensureTag = (raw: string): string | null => {
@@ -307,10 +368,13 @@ export function countContactTags(
     return cleaned;
   };
   for (const tag of availableTags) ensureTag(tag);
+  for (const tag of selectedTags) ensureTag(tag);
   for (const u of users) {
     if (u.role === "ai_agent") continue;
     const matches =
-      matchesContactActivityFilter(u, activity) && matchesContactSearch(u, opts?.query);
+      matchesContactActivityFilter(u, activity) &&
+      matchesContactSearch(u, opts?.query) &&
+      (!intersectSelected || matchesContactTags(u, selectedTags, "and"));
     const seenForUser = new Set<string>();
     for (const rawTag of u.tags ?? []) {
       const canonical = ensureTag(rawTag);

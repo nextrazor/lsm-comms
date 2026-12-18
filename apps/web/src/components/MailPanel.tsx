@@ -35,6 +35,7 @@ import {
   groupMailMessagesIntoThreads,
   needsBulkHardDeleteConfirm,
 } from "./mail/mailThreading";
+import { SidebarResizeHandle, useMailPanelSidebars } from "./mail/useMailPanelSidebars";
 import { Modal } from "./ui/Primitives";
 
 const MailSettingsModal = lazy(() =>
@@ -252,6 +253,7 @@ export function MailPanel({
   >(null);
   const [toastNow, setToastNow] = useState(() => Date.now());
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const { foldersResize, listResize } = useMailPanelSidebars(folderRailCollapsed);
 
   const openOrRestoreCompose = () => {
     if (composeOpen && composeMinimized) {
@@ -475,7 +477,11 @@ export function MailPanel({
       className="relative flex flex-1 min-w-0 w-full min-h-0 overflow-hidden bg-canvas"
     >
       {!folderRailCollapsed && (
-        <aside className="hidden lg:flex w-[216px] xl:w-[224px] shrink-0 min-h-0 flex-col border-r border-white/[0.07]">
+        <aside
+          data-testid="mail-folders-sidebar"
+          style={foldersResize.active ? { width: `${foldersResize.width}px` } : undefined}
+          className={`relative hidden lg:flex ${foldersResize.active ? "" : "w-[216px] xl:w-[224px]"} shrink-0 min-h-0 flex-col border-r border-white/[0.07]`}
+        >
           <MailFolderRail
             account={account}
             folder={folder}
@@ -499,6 +505,7 @@ export function MailPanel({
             scheduledMail={scheduledMail}
             onCancelScheduledMail={onCancelScheduledMail}
           />
+          <SidebarResizeHandle {...foldersResize} />
         </aside>
       )}
 
@@ -535,9 +542,11 @@ export function MailPanel({
       )}
 
       <section
-        className={`${
+        data-testid="mail-list-sidebar"
+        style={listResize.active ? { width: `${listResize.width}px` } : undefined}
+        className={`relative ${
           showDetailOnMobile ? "hidden md:flex" : "flex"
-        } w-full md:w-[324px] lg:w-[336px] xl:w-[352px] shrink-0 min-h-0 flex-col border-r border-white/[0.07]`}
+        } ${listResize.active ? "" : "w-full md:w-[324px] lg:w-[336px] xl:w-[352px]"} shrink-0 min-h-0 flex-col border-r border-white/[0.07]`}
       >
         <MailMessageList
           folder={folder}
@@ -598,6 +607,7 @@ export function MailPanel({
           onOpenMobileFolders={() => setMobileFolderDrawerOpen(true)}
           onOpenShortcuts={() => setShortcutsOpen(true)}
         />
+        <SidebarResizeHandle {...listResize} />
       </section>
 
       <section
