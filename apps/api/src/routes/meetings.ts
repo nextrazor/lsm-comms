@@ -110,8 +110,9 @@ import {
   updateMeetingRecordingLayout,
 } from "../services/livekit.js";
 import {
-  listScopedMeetingTranscriptMessages,
   listVisibleDirectCallsWithArtifactsForUser,
+  loadMeetingTranscriptSegments,
+  loadScopedMeetingTranscriptArtifacts,
   notifyFirstTranscriptArtifact,
 } from "../services/meeting-artifacts-meta.js";
 import { clearPausedRecordingState } from "../services/meeting-empty-lifecycle.js";
@@ -1756,7 +1757,7 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
         403,
         "Доступ к транскрибации этой встречи ограничен настройками организатора",
       );
-    return { transcripts: await listScopedMeetingTranscriptMessages(meeting) };
+    return loadScopedMeetingTranscriptArtifacts(meeting);
   });
 
   app.get<{ Params: { id: string }; Querystring: { token?: string; download?: string } }>(
@@ -2633,12 +2634,7 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
   app.get<{ Params: { id: string } }>("/api/v1/meetings/:id/transcript", async (request) => {
     const { meeting } = await authorizeTranscript(request, request.params.id, true);
     const [segRows, toolRows] = await Promise.all([
-      db
-        .select()
-        .from(meetingTranscriptSegments)
-        .where(eq(meetingTranscriptSegments.callSessionId, meeting.id))
-        .orderBy(asc(meetingTranscriptSegments.createdAt))
-        .limit(500),
+      loadMeetingTranscriptSegments(meeting.id, 500),
       db
         .select()
         .from(aiAgentToolLogs)

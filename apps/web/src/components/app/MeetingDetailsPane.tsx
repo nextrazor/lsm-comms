@@ -1,6 +1,5 @@
 import {
   ACCESS_POLICY_LABELS_RU,
-  type ChatMessageDTO,
   formatCallDurationShort,
   formatDurationRu,
   formatRecurrenceSummary,
@@ -9,6 +8,7 @@ import {
   getMeetingJoinAvailability,
   getZonedDayOffset,
   type MeetingSummary,
+  type MeetingTranscriptArtifactsDTO,
   type PublicUser,
   type RecordingDTO,
 } from "@lsm/shared/client";
@@ -57,7 +57,7 @@ export function MeetingDetailsPane(p: {
   setDashboardTab: (t: "chat" | "recordings" | "transcripts" | "whiteboards") => void;
   recordings: RecordingDTO[];
   recordingsError: string | null;
-  transcripts: ChatMessageDTO[];
+  transcriptArtifacts: MeetingTranscriptArtifactsDTO;
   transcriptsError: string | null;
   callFullscreenOpen: boolean;
   usersById: Record<string, PublicUser>;
@@ -78,7 +78,7 @@ export function MeetingDetailsPane(p: {
     setDashboardTab,
     recordings,
     recordingsError,
-    transcripts,
+    transcriptArtifacts,
     transcriptsError,
     callFullscreenOpen,
     usersById,
@@ -108,6 +108,19 @@ export function MeetingDetailsPane(p: {
     }
   };
   const firstCompletedRec = recordings.find((r) => r.status === "completed") ?? null;
+  const hasInsightsContent = Boolean(
+    transcriptArtifacts.insights &&
+      (transcriptArtifacts.insights.summary ||
+        transcriptArtifacts.insights.decisions.length > 0 ||
+        transcriptArtifacts.insights.actionItems.length > 0 ||
+        transcriptArtifacts.insights.openQuestions.length > 0),
+  );
+  const transcriptTabCount =
+    transcriptArtifacts.segments.length > 0
+      ? transcriptArtifacts.segments.length
+      : hasInsightsContent
+        ? 1
+        : transcriptArtifacts.transcripts.length;
   const canModerate = Boolean(
     meeting.canModerate ||
       meeting.isOrganizer ||
@@ -356,7 +369,7 @@ export function MeetingDetailsPane(p: {
             <Lock className="h-3.5 w-3.5 opacity-70" />
           )}
           <span className="tabular-nums">
-            Транскрибация ({meeting.canAccessTranscript ? transcripts.length : "—"})
+            Транскрибация ({meeting.canAccessTranscript ? transcriptTabCount : "—"})
           </span>
         </button>
         <button
@@ -520,8 +533,9 @@ export function MeetingDetailsPane(p: {
         </div>
       ) : dashboardTab === "transcripts" ? (
         <MeetingTranscriptsTab
+          token={token}
           meeting={meeting}
-          transcripts={transcripts}
+          transcriptArtifacts={transcriptArtifacts}
           transcriptsError={transcriptsError}
           firstCompletedRecId={firstCompletedRec?.id ?? null}
           transcribingRecId={transcribingRecId}

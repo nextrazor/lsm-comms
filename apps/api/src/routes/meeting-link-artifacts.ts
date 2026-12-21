@@ -1,15 +1,9 @@
 import { randomBytes } from "node:crypto";
 import type { MeetingLinkArtifactsDTO } from "@lsm/shared";
-import { and, asc, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, isNull } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { db } from "../db/index.js";
-import {
-  callSessions,
-  meetingAiInsights,
-  meetingTranscriptSegments,
-  messages,
-  recordings,
-} from "../db/schema.js";
+import { callSessions, meetingAiInsights, messages, recordings } from "../db/schema.js";
 import { HttpError } from "../lib/http.js";
 import {
   toInsightsDto,
@@ -19,6 +13,7 @@ import {
   toTranscriptDto,
 } from "../lib/serializers.js";
 import { extractBearerToken, signGuestToken, verifyAuthToken } from "../services/auth.js";
+import { loadMeetingTranscriptSegments } from "../services/meeting-artifacts-meta.js";
 import {
   computeSpeakerTalkTime,
   resolveCompletedMeetingLinkAccess,
@@ -89,6 +84,7 @@ export async function registerMeetingLinkArtifactRoutes(app: FastifyInstance): P
                 .where(
                   and(
                     eq(messages.conversationId, meeting.conversationId),
+                    isNull(messages.deletedAt),
                     eq(messages.type, "ai_summary"),
                   ),
                 )
@@ -102,12 +98,7 @@ export async function registerMeetingLinkArtifactRoutes(app: FastifyInstance): P
                 .limit(1)
             : Promise.resolve([]),
           decision.canAccessTranscript
-            ? db
-                .select()
-                .from(meetingTranscriptSegments)
-                .where(eq(meetingTranscriptSegments.callSessionId, meeting.id))
-                .orderBy(asc(meetingTranscriptSegments.createdAt))
-                .limit(500)
+            ? loadMeetingTranscriptSegments(meeting.id, 500)
             : Promise.resolve([]),
           decision.canAccessTranscript
             ? computeSpeakerTalkTime(meeting.id, meeting.createdById)

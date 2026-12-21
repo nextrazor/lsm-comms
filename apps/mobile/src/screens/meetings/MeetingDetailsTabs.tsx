@@ -5,6 +5,7 @@ import {
   type MeetingSummary,
   type RecordingDTO,
   type TranscriptExportFormat,
+  type TranscriptUtteranceDTO,
   type WhiteboardSummaryDTO,
 } from "@lsm/shared/client";
 import { useVideoPlayer, VideoView } from "expo-video";
@@ -184,6 +185,7 @@ export function MeetingDetailsTranscriptTab({
   serverUrl,
   meeting,
   transcripts,
+  segments,
   insightsData,
   loading,
   downloadKey,
@@ -192,6 +194,7 @@ export function MeetingDetailsTranscriptTab({
   serverUrl: string;
   meeting: MeetingSummary;
   transcripts: ChatMessageDTO[];
+  segments: TranscriptUtteranceDTO[];
   insightsData: MeetingInsightsResponseDTO | null;
   loading: boolean;
   downloadKey: string | null;
@@ -209,52 +212,96 @@ export function MeetingDetailsTranscriptTab({
     );
   }
 
+  const ins = insightsData?.insights ?? null;
+  const hasInsights = Boolean(
+    ins &&
+      (ins.summary ||
+        ins.decisions.length > 0 ||
+        ins.actionItems.length > 0 ||
+        ins.openQuestions.length > 0),
+  );
+  const talkTime = insightsData?.talkTime ?? [];
+  const hasAny = hasInsights || transcripts.length > 0 || segments.length > 0;
+
   return (
     <View style={s.tabBody}>
-      <View style={s.rowWrap}>
-        <Text style={[s.secTitle, { alignSelf: "center" }]}>Экспорт:</Text>
-        {(["md", "txt", "srt"] as readonly TranscriptExportFormat[]).map((fmt) => (
-          <Btn
-            key={fmt}
-            size="xs"
-            variant="secondary"
-            icon="share-outline"
-            label={`.${fmt}`}
-            loading={downloadKey === fmt}
-            onPress={() =>
-              onExport(fmt, mobileApi.getMeetingTranscriptExportUrl(serverUrl, meeting.id, fmt))
-            }
-          />
-        ))}
-      </View>
+      {segments.length > 0 || hasInsights ? (
+        <View style={s.rowWrap}>
+          <Text style={[s.secTitle, { alignSelf: "center" }]}>Экспорт:</Text>
+          {(["md", "txt", "srt"] as readonly TranscriptExportFormat[]).map((fmt) => (
+            <Btn
+              key={fmt}
+              size="xs"
+              variant="secondary"
+              icon="share-outline"
+              label={`.${fmt}`}
+              loading={downloadKey === fmt}
+              onPress={() =>
+                onExport(fmt, mobileApi.getMeetingTranscriptExportUrl(serverUrl, meeting.id, fmt))
+              }
+            />
+          ))}
+        </View>
+      ) : null}
       {loading ? <ActivityIndicator size="small" color={colors.accent} /> : null}
-      {insightsData?.insights ? (
+      {hasInsights && ins ? (
         <View style={s.insightsCard}>
-          <Text style={s.secTitle}>Итоги Плюшкина</Text>
-          <Text style={s.descText}>{insightsData.insights.summary}</Text>
-          {insightsData.insights.decisions.length > 0 ? (
-            <Text style={s.mutedText}>Решения: {insightsData.insights.decisions.join("; ")}</Text>
+          <Text style={s.secTitle}>Итоги встречи (ИИ)</Text>
+          {ins.summary ? <Text style={s.descText}>{ins.summary}</Text> : null}
+          {ins.decisions.length > 0 ? (
+            <Text style={s.mutedText}>Решения: {ins.decisions.join("; ")}</Text>
           ) : null}
-          {insightsData.insights.actionItems.map((item) => (
+          {ins.actionItems.map((item) => (
             <Text key={item.id} style={s.msgText}>
               • {item.text} {item.assigneeName ? `(${item.assigneeName})` : ""}
             </Text>
           ))}
+          {ins.openQuestions.length > 0 ? (
+            <Text style={s.mutedText}>Вопросы: {ins.openQuestions.join("; ")}</Text>
+          ) : null}
         </View>
       ) : null}
-      {transcripts.length === 0 && !loading ? (
-        <Text style={s.mutedText}>Реплики транскрибации пока отсутствуют</Text>
-      ) : (
-        transcripts.map((tMsg) => (
-          <View key={tMsg.id} style={s.msgBubble}>
-            <View style={s.rowBetween}>
-              <Text style={s.msgAuthor}>{tMsg.senderName}</Text>
-              <Text style={s.mutedText}>{formatShortDateTime(tMsg.createdAt)}</Text>
+      {talkTime.length > 0 ? (
+        <View style={s.msgBubble}>
+          <Text style={s.secTitle}>Время речи</Text>
+          {talkTime.map((st) => (
+            <View key={st.speakerIdentity} style={s.rowBetween}>
+              <Text style={s.msgText}>{st.speakerName}</Text>
+              <Text style={s.mutedText}>
+                {formatRecordingDuration(st.estimatedSeconds)} ({st.sharePct}%)
+              </Text>
             </View>
-            <Text style={s.msgText}>{tMsg.content}</Text>
-          </View>
-        ))
-      )}
+          ))}
+        </View>
+      ) : null}
+      {!hasInsights
+        ? transcripts.map((tMsg) => (
+            <View key={tMsg.id} style={s.msgBubble}>
+              <View style={s.rowBetween}>
+                <Text style={s.msgAuthor}>{tMsg.senderName}</Text>
+                <Text style={s.mutedText}>{formatShortDateTime(tMsg.createdAt)}</Text>
+              </View>
+              <Text style={s.msgText}>{tMsg.content}</Text>
+            </View>
+          ))
+        : null}
+      {segments.length > 0 ? (
+        <View style={s.msgBubble}>
+          <Text style={s.secTitle}>Стенограмма ({segments.length})</Text>
+          {segments.map((seg) => (
+            <View key={seg.id} style={s.segRow}>
+              <View style={s.rowBetween}>
+                <Text style={s.msgAuthor}>{seg.speakerName}</Text>
+                <Text style={s.mutedText}>{formatShortDateTime(seg.startedAt)}</Text>
+              </View>
+              <Text style={s.msgText}>{seg.text}</Text>
+            </View>
+          ))}
+        </View>
+      ) : null}
+      {!hasAny && !loading ? (
+        <Text style={s.mutedText}>Реплики транскрибации пока отсутствуют</Text>
+      ) : null}
     </View>
   );
 }
@@ -313,6 +360,7 @@ const useStyles = createThemedStyles((colors) => ({
   },
   msgAuthor: { color: colors.text, fontSize: 12, fontWeight: "700" },
   msgText: { color: colors.textSecondary, fontSize: 13, lineHeight: 18 },
+  segRow: { gap: 2, paddingTop: 6, borderTopWidth: 1, borderTopColor: colors.border },
   recCard: {
     gap: 8,
     padding: 12,

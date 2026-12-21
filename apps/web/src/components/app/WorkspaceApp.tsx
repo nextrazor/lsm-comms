@@ -1748,7 +1748,7 @@ export function WorkspaceApp({
                 setDashboardTab={meetingsDom.setDashboardTab}
                 recordings={meetingsDom.recordings}
                 recordingsError={meetingsDom.recordingsError}
-                transcripts={meetingsDom.transcripts}
+                transcriptArtifacts={meetingsDom.transcriptArtifacts}
                 transcriptsError={meetingsDom.transcriptsError}
                 callFullscreenOpen={callFullscreenOpen}
                 usersById={messenger.usersById}

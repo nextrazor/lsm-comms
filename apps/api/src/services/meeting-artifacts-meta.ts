@@ -5,6 +5,7 @@ import type {
   MeetingArtifactSummaryDTO,
   MeetingOccurrenceOverrideDTO,
   MeetingSummary,
+  MeetingTranscriptArtifactsDTO,
 } from "@lsm/shared";
 import {
   and,
@@ -35,8 +36,15 @@ import {
   recordings,
   whiteboards,
 } from "../db/schema.js";
-import { toIsoOrNull, toOverrideDto, toSimpleMessageDto } from "../lib/serializers.js";
+import {
+  toInsightsDto,
+  toIsoOrNull,
+  toOverrideDto,
+  toSimpleMessageDto,
+  toTranscriptDto,
+} from "../lib/serializers.js";
 import type { UserTokenPayload } from "./auth.js";
+import { computeSpeakerTalkTime } from "./meeting-link-artifacts.js";
 import { emitMeetingUpdatedForParticipants } from "./recording-control.js";
 
 const EMPTY_ARTIFACTS: MeetingArtifactSummaryDTO = {
@@ -369,30 +377,38 @@ export async function listVisibleDirectCallsWithArtifactsForUser(
     .limit(limit);
 }
 
+export function loadMeetingTranscriptSegments(callSessionId: string, limit = 500) {
+  return db
+    .select()
+    .from(meetingTranscriptSegments)
+    .where(eq(meetingTranscriptSegments.callSessionId, callSessionId))
+    .orderBy(asc(meetingTranscriptSegments.startedAt), asc(meetingTranscriptSegments.createdAt))
+    .limit(limit);
+}
+
 /**
- * Loads transcript/AI-summary items for a meeting or direct_call session.
+ * Loads transcript/AI-summary artifacts (summary messages, structured insights, chronological segments,
+ * and speaker talk-time) for a meeting or direct_call session.
  * Uses `ai_summary` messages (scoped per-session for direct_call so back-to-back DM calls never bleed),
- * and falls back to `meeting_ai_insights` / `meeting_transcript_segments` for BOTH meetings and direct calls.
+ * and preserves backward-compatible synthetic fallback in `transcripts` for older clients.
  */
-export async function listScopedMeetingTranscriptMessages(
+export async function loadScopedMeetingTranscriptArtifacts(
   session: Pick<
     typeof callSessions.$inferSelect,
-    "id" | "kind" | "conversationId" | "createdAt" | "endedAt"
+    "id" | "kind" | "conversationId" | "createdById" | "createdAt" | "endedAt"
   >,
-): Promise<ChatMessageDTO[]> {
-  const [[insight], segments] = await Promise.all([
+): Promise<MeetingTranscriptArtifactsDTO> {
+  const [[insight], segments, talkTime] = await Promise.all([
     db
       .select()
       .from(meetingAiInsights)
       .where(eq(meetingAiInsights.callSessionId, session.id))
       .limit(1),
-    db
-      .select()
-      .from(meetingTranscriptSegments)
-      .where(eq(meetingTranscriptSegments.callSessionId, session.id))
-      .orderBy(asc(meetingTranscriptSegments.createdAt))
-      .limit(200),
+    loadMeetingTranscriptSegments(session.id, 500),
+    computeSpeakerTalkTime(session.id, session.createdById),
   ]);
+  const insightsDto = insight ? toInsightsDto(insight) : null;
+  const segmentDtos = segments.map((r) => toTranscriptDto(r, session.conversationId));
 
   const buildSynthetic = (): ChatMessageDTO[] => {
     const insightText = insight ? formatInsightAsSummaryText(insight) : null;
@@ -431,28 +447,49 @@ export async function listScopedMeetingTranscriptMessages(
     return [];
   };
 
+  let transcripts: ChatMessageDTO[];
   if (session.kind === "direct_call") {
     // Prefer exact-FK insights/segments over time-scoped DM ai_summary messages so adjacent calls never bleed.
     const exactFk = buildSynthetic();
-    if (exactFk.length > 0) return exactFk;
-
-    const [nextCall] = await db
-      .select({ createdAt: callSessions.createdAt })
-      .from(callSessions)
-      .where(
-        and(
-          eq(callSessions.conversationId, session.conversationId),
-          eq(callSessions.kind, "direct_call"),
-          gt(callSessions.createdAt, session.createdAt),
-        ),
-      )
-      .orderBy(asc(callSessions.createdAt))
-      .limit(1);
-    const defaultEndMs = (session.endedAt ?? new Date()).getTime() + 60 * 60_000;
-    const endBound = new Date(
-      nextCall ? Math.min(defaultEndMs, nextCall.createdAt.getTime() - 1_000) : defaultEndMs,
-    );
-    if (endBound.getTime() < session.createdAt.getTime()) return [];
+    if (exactFk.length > 0) {
+      transcripts = exactFk;
+    } else {
+      const [nextCall] = await db
+        .select({ createdAt: callSessions.createdAt })
+        .from(callSessions)
+        .where(
+          and(
+            eq(callSessions.conversationId, session.conversationId),
+            eq(callSessions.kind, "direct_call"),
+            gt(callSessions.createdAt, session.createdAt),
+          ),
+        )
+        .orderBy(asc(callSessions.createdAt))
+        .limit(1);
+      const defaultEndMs = (session.endedAt ?? new Date()).getTime() + 60 * 60_000;
+      const endBound = new Date(
+        nextCall ? Math.min(defaultEndMs, nextCall.createdAt.getTime() - 1_000) : defaultEndMs,
+      );
+      if (endBound.getTime() < session.createdAt.getTime()) {
+        transcripts = [];
+      } else {
+        const summaryMsgs = await db
+          .select()
+          .from(messages)
+          .where(
+            and(
+              eq(messages.conversationId, session.conversationId),
+              isNull(messages.deletedAt),
+              eq(messages.type, "ai_summary"),
+              gte(messages.createdAt, session.createdAt),
+              lte(messages.createdAt, endBound),
+            ),
+          )
+          .orderBy(asc(messages.createdAt));
+        transcripts = summaryMsgs.map(toSimpleMessageDto);
+      }
+    }
+  } else {
     const summaryMsgs = await db
       .select()
       .from(messages)
@@ -461,27 +498,18 @@ export async function listScopedMeetingTranscriptMessages(
           eq(messages.conversationId, session.conversationId),
           isNull(messages.deletedAt),
           eq(messages.type, "ai_summary"),
-          gte(messages.createdAt, session.createdAt),
-          lte(messages.createdAt, endBound),
         ),
       )
       .orderBy(asc(messages.createdAt));
-    return summaryMsgs.map(toSimpleMessageDto);
+    transcripts = summaryMsgs.length > 0 ? summaryMsgs.map(toSimpleMessageDto) : buildSynthetic();
   }
 
-  const summaryMsgs = await db
-    .select()
-    .from(messages)
-    .where(
-      and(
-        eq(messages.conversationId, session.conversationId),
-        isNull(messages.deletedAt),
-        eq(messages.type, "ai_summary"),
-      ),
-    )
-    .orderBy(asc(messages.createdAt));
-  if (summaryMsgs.length > 0) return summaryMsgs.map(toSimpleMessageDto);
-  return buildSynthetic();
+  return {
+    transcripts,
+    insights: insightsDto,
+    segments: segmentDtos,
+    talkTime,
+  };
 }
 
 const SCHEDULED_CALL_OVERRUN_GRACE_MS = 30 * 60_000;

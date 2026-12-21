@@ -10,6 +10,7 @@ import {
   type MeetingInsightsResponseDTO,
   type MeetingSummary,
   type RecordingDTO,
+  type TranscriptUtteranceDTO,
   type UserRole,
   type WhiteboardSummaryDTO,
 } from "@lsm/shared/client";
@@ -112,6 +113,7 @@ export function MeetingDetailsScreen({
     [meeting.id, serverUrl, token],
   );
   const [transcripts, setTranscripts] = useState<ChatMessageDTO[]>([]);
+  const [transcriptSegments, setTranscriptSegments] = useState<TranscriptUtteranceDTO[]>([]);
   const [insightsData, setInsightsData] = useState<MeetingInsightsResponseDTO | null>(null);
   const [trLoading, setTrLoading] = useState(false);
 
@@ -212,12 +214,17 @@ export function MeetingDetailsScreen({
     if (tab === "transcript" && meeting.canAccessTranscript) {
       setTrLoading(true);
       try {
-        const [trRes, insRes] = await Promise.all([
-          mobileApi.listTranscripts(serverUrl, token, meeting.id),
-          mobileApi.getMeetingInsights(serverUrl, token, meeting.id).catch(() => null),
-        ]);
-        setTranscripts(trRes.transcripts);
-        setInsightsData(insRes);
+        const trRes = await mobileApi.listTranscripts(serverUrl, token, meeting.id);
+        setTranscripts(trRes.transcripts ?? []);
+        setTranscriptSegments(trRes.segments ?? []);
+        if (trRes.insights !== undefined) {
+          setInsightsData({ insights: trRes.insights, talkTime: trRes.talkTime ?? [] });
+        } else {
+          const insRes = await mobileApi
+            .getMeetingInsights(serverUrl, token, meeting.id)
+            .catch(() => null);
+          setInsightsData(insRes);
+        }
       } catch (e) {
         setError(e instanceof Error ? e.message : "Не удалось загрузить транскрибацию");
       } finally {
@@ -424,6 +431,7 @@ export function MeetingDetailsScreen({
             serverUrl={serverUrl}
             meeting={meeting}
             transcripts={transcripts}
+            segments={transcriptSegments}
             insightsData={insightsData}
             loading={trLoading}
             downloadKey={downloadKey}

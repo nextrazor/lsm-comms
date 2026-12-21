@@ -4,7 +4,7 @@ import type {
   MeetingAiInsightsDTO,
   UpsertMeetingInsightsInput,
 } from "@lsm/shared/agent";
-import { and, eq } from "drizzle-orm";
+import { and, eq, gte, isNull } from "drizzle-orm";
 import { db } from "../db/index.js";
 import {
   type callSessions,
@@ -150,6 +150,17 @@ export async function saveRecordingPostprocessSummary(input: {
   if (input.insights) {
     savedInsights = await upsertMeetingInsightsRecord(meeting, input.insights);
   }
+
+  const priorSummaryConds = [
+    eq(messages.conversationId, meeting.conversationId),
+    eq(messages.type, "ai_summary"),
+    isNull(messages.deletedAt),
+    ...(meeting.kind === "direct_call" ? [gte(messages.createdAt, meeting.createdAt)] : []),
+  ];
+  await db
+    .update(messages)
+    .set({ deletedAt: new Date() })
+    .where(and(...priorSummaryConds));
 
   const [inserted] = await db
     .insert(messages)

@@ -701,7 +701,10 @@ export async function registerConnectorRoutes(app: FastifyInstance): Promise<voi
           .select()
           .from(meetingTranscriptSegments)
           .where(eq(meetingTranscriptSegments.callSessionId, meeting.id))
-          .orderBy(asc(meetingTranscriptSegments.createdAt))
+          .orderBy(
+            asc(meetingTranscriptSegments.startedAt),
+            asc(meetingTranscriptSegments.createdAt),
+          )
           .limit(2000),
         db
           .select({

@@ -193,7 +193,15 @@ export function MeetingLinkArtifactsScreen({
   }
 
   const { meeting, recordings, transcripts, insights, talkTime, segments } = data;
-  const transcriptCount = transcripts.length + (insights ? 1 : 0);
+  const hasInsights = Boolean(
+    insights &&
+      (insights.summary ||
+        insights.decisions.length > 0 ||
+        insights.actionItems.length > 0 ||
+        insights.openQuestions.length > 0),
+  );
+  const transcriptCount =
+    segments.length > 0 ? segments.length : hasInsights ? 1 : transcripts.length;
 
   return (
     <SafeAreaView style={s.root} edges={["top", "bottom"]} testID="meeting-link-artifacts-screen">
@@ -428,15 +436,17 @@ export function MeetingLinkArtifactsScreen({
                 ))}
               </View>
             ) : null}
-            {transcripts.map((item) => (
-              <View key={item.id} style={s.card}>
-                <View style={s.rowBetween}>
-                  <Text style={s.authorText}>{item.senderName}</Text>
-                  <Text style={s.mutedText}>{formatShortDateTime(item.createdAt)}</Text>
-                </View>
-                <Text style={s.bodyText}>{item.content}</Text>
-              </View>
-            ))}
+            {!hasInsights
+              ? transcripts.map((item) => (
+                  <View key={item.id} style={s.card}>
+                    <View style={s.rowBetween}>
+                      <Text style={s.authorText}>{item.senderName}</Text>
+                      <Text style={s.mutedText}>{formatShortDateTime(item.createdAt)}</Text>
+                    </View>
+                    <Text style={s.bodyText}>{item.content}</Text>
+                  </View>
+                ))
+              : null}
             {segments.length > 0 ? (
               <View style={s.card}>
                 <Text style={s.secTitle}>Стенограмма ({segments.length})</Text>

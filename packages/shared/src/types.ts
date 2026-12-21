@@ -1540,6 +1540,12 @@ export interface MeetingInsightsResponseDTO {
   insights: MeetingAiInsightsDTO | null;
   talkTime: SpeakerTalkTimeDTO[];
 }
+export interface MeetingTranscriptArtifactsDTO {
+  transcripts: ChatMessageDTO[];
+  insights: MeetingAiInsightsDTO | null;
+  segments: TranscriptUtteranceDTO[];
+  talkTime: SpeakerTalkTimeDTO[];
+}
 export interface MeetingCatchUpResponseDTO {
   summary: string;
   keyPoints: string[];

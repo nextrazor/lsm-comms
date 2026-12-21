@@ -1,10 +1,10 @@
 import {
   type CallStatus,
-  type ChatMessageDTO,
   getPrimaryVisibleMeeting,
   type JoinMeetingResponse,
   type MeetingRecurrenceRule,
   type MeetingSummary,
+  type MeetingTranscriptArtifactsDTO,
   organizeMeetingsList,
   type RecordingDTO,
   shouldShowInMeetingsList,
@@ -21,6 +21,13 @@ import {
 import { api } from "../api";
 import type { WorkspaceToastItem } from "../components/WorkspaceToastStack";
 import { type PreJoinMediaConfig, saveMediaConfig } from "../lib/mediaPrefs";
+
+const EMPTY_TRANSCRIPT_ARTIFACTS: MeetingTranscriptArtifactsDTO = {
+  transcripts: [],
+  insights: null,
+  segments: [],
+  talkTime: [],
+};
 
 export interface ActiveCallState {
   session: JoinMeetingResponse;
@@ -76,7 +83,9 @@ export function useMeetingsDomain(opts: {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [recordings, setRecordings] = useState<RecordingDTO[]>([]);
   const [recordingsError, setRecordingsError] = useState<string | null>(null);
-  const [transcripts, setTranscripts] = useState<ChatMessageDTO[]>([]);
+  const [transcriptArtifacts, setTranscriptArtifacts] = useState<MeetingTranscriptArtifactsDTO>(
+    EMPTY_TRANSCRIPT_ARTIFACTS,
+  );
   const [transcriptsError, setTranscriptsError] = useState<string | null>(null);
   const [dashboardTab, setDashboardTab] = useState<
     "chat" | "recordings" | "transcripts" | "whiteboards"
@@ -236,12 +245,12 @@ export function useMeetingsDomain(opts: {
     transcriptsReqRef.current += 1;
     const reqId = transcriptsReqRef.current;
     if (!token || !selectedMeetingId) {
-      setTranscripts([]);
+      setTranscriptArtifacts(EMPTY_TRANSCRIPT_ARTIFACTS);
       setTranscriptsError(null);
       return;
     }
     if (!canAccessTranscript) {
-      setTranscripts([]);
+      setTranscriptArtifacts(EMPTY_TRANSCRIPT_ARTIFACTS);
       setTranscriptsError("Доступ к транскрибации этой встречи ограничен настройками организатора");
       return;
     }
@@ -249,11 +258,18 @@ export function useMeetingsDomain(opts: {
     api
       .listTranscripts(token, selectedMeetingId)
       .then((res) => {
-        if (transcriptsReqRef.current === reqId) setTranscripts(res.transcripts);
+        if (transcriptsReqRef.current === reqId) {
+          setTranscriptArtifacts({
+            transcripts: res.transcripts ?? [],
+            insights: res.insights ?? null,
+            segments: res.segments ?? [],
+            talkTime: res.talkTime ?? [],
+          });
+        }
       })
       .catch((err) => {
         if (transcriptsReqRef.current === reqId) {
-          setTranscripts([]);
+          setTranscriptArtifacts(EMPTY_TRANSCRIPT_ARTIFACTS);
           setTranscriptsError(
             err instanceof Error ? err.message : "Не удалось загрузить транскрибацию",
           );
@@ -521,7 +537,7 @@ export function useMeetingsDomain(opts: {
     setSelectedMeeting(null);
     setPreJoinMeeting(null);
     setRecordings([]);
-    setTranscripts([]);
+    setTranscriptArtifacts(EMPTY_TRANSCRIPT_ARTIFACTS);
   }, []);
 
   return {
@@ -539,7 +555,7 @@ export function useMeetingsDomain(opts: {
     copiedId,
     recordings,
     recordingsError,
-    transcripts,
+    transcriptArtifacts,
     transcriptsError,
     refreshMeetingArtifacts,
     handleMeetingUpdatedEvent,

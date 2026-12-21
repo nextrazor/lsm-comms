@@ -1026,10 +1026,7 @@ export function createLsmApi(getBaseUrl: () => string) {
         token,
       ),
     listTranscripts: (token: string, meetingId: string) =>
-      t.get<{ transcripts: T.ChatMessageDTO[] }>(
-        `/api/v1/meetings/${meetingId}/transcripts`,
-        token,
-      ),
+      t.get<T.MeetingTranscriptArtifactsDTO>(`/api/v1/meetings/${meetingId}/transcripts`, token),
     getPublicMeeting,
     getMeetingBySlug: getPublicMeeting,
     getMeetingLinkArtifacts,

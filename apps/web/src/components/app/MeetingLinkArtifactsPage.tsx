@@ -143,7 +143,15 @@ export function MeetingLinkArtifactsPage({
   }
 
   const { meeting, recordings, transcripts, insights, talkTime, segments } = data;
-  const transcriptCount = transcripts.length + (insights ? 1 : 0);
+  const hasInsights = Boolean(
+    insights &&
+      (insights.summary ||
+        insights.decisions.length > 0 ||
+        insights.actionItems.length > 0 ||
+        insights.openQuestions.length > 0),
+  );
+  const transcriptCount =
+    segments.length > 0 ? segments.length : hasInsights ? 1 : transcripts.length;
   const tabCls = (active: boolean) =>
     `inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-medium transition cursor-pointer ${
       active
@@ -501,20 +509,21 @@ export function MeetingLinkArtifactsPage({
                 </div>
               )}
 
-              {transcripts.map((item) => (
-                <div
-                  key={item.id}
-                  className="rounded-xl border border-violet-500/25 bg-surface p-4 space-y-2"
-                >
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <span className="font-semibold text-violet-300">{item.senderName}</span>
-                    <span className="text-slate-400">{formatDateTimeRu(item.createdAt)}</span>
+              {!hasInsights &&
+                transcripts.map((item) => (
+                  <div
+                    key={item.id}
+                    className="rounded-xl border border-violet-500/25 bg-surface p-4 space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold text-violet-300">{item.senderName}</span>
+                      <span className="text-slate-400">{formatDateTimeRu(item.createdAt)}</span>
+                    </div>
+                    <div className="text-xs leading-relaxed text-slate-200 whitespace-pre-wrap">
+                      {item.content}
+                    </div>
                   </div>
-                  <div className="text-xs leading-relaxed text-slate-200 whitespace-pre-wrap">
-                    {item.content}
-                  </div>
-                </div>
-              ))}
+                ))}
 
               {segments.length > 0 && (
                 <div className="rounded-xl border border-white/[0.06] bg-surface p-4 space-y-2.5">
